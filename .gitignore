@@ -1,0 +1,45 @@
+# ============================================================
+# 白名单式忽略：默认全部忽略，只放行下面的源码 / 文档文件。
+#
+# 这样做是因为面板目录里同时放着运行期数据，它们绝不能进仓库：
+#   panel.config.json   本机路径与配置
+#   panel.token         脚本 API 令牌（等同私钥）
+#   panel.auth.json     管理员密码哈希
+#   audit.log / jobs.json / notify.json / alerts-state.json / *.json 状态文件
+#   item-assets*/ mod-backups/ mod-trash/ mod-staging/ config-history/ reports/
+#   evidence/ build-cache/ build-tools/ dist/ 以及各类 *.bak-* 备份
+#
+# 新增源码文件时，在下面白名单里加一行 `!文件名`。
+# ============================================================
+
+/*
+!.gitignore
+!.gitattributes
+
+# --- 源码 ---
+!server-panel.js
+!ui.html
+!selftest.js
+!build-item-assets.js
+!zip-lite.js
+!modmarket.js
+!pq-crypto.js
+!crash-analyzer.js
+!enchant-zh.json
+!client-required.json
+!metrics.ps1
+!kill-panel.ps1
+!start.bat
+!start.sh
+!panel.config.example.json
+
+# --- 打包 / 构建脚本 ---
+!pack.js
+!pack-nonode.js
+!sea-main.js
+!node-LICENSE.txt
+
+# --- 文档与许可 ---
+!README.md
+!CHANGELOG.md
+!LICENSE

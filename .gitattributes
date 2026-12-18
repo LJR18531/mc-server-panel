@@ -1,0 +1,2 @@
+# 统一 LF：Windows 上检出也不会把 start.sh 变成 CRLF（Linux 上会跑不起来）
+* text=auto eol=lf
