@@ -4617,6 +4617,48 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     try { fs.rmSync(tmp14l, { recursive: true, force: true }); } catch (e) {}
   }
 
+  // ---------- 2026-12-19 第十五轮审查：磁盘统计只算普通备份/mrpack、物品组件文本对畸形输入稳健 ----------
+  {
+    const tmp15b = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-disk15-'));
+    try {
+      const vm15 = require('vm');
+      fs.writeFileSync(path.join(tmp15b, 'world-a.tar.gz'), '12345');
+      fs.mkdirSync(path.join(tmp15b, 'world-dir.tar.gz'));
+      fs.writeFileSync(path.join(tmp15b, 'readme.txt'), 'ignore');
+      const cx15b = vm15.createContext({ fs, path });
+      vm15.runInContext(grab5(src, 'tarBackupBytes'), cx15b);
+      const tb15 = cx15b.tarBackupBytes(tmp15b);
+      ok('磁盘占用里的 backups 统计只算普通 .tar.gz 文件：同名目录和无关文件不计入，单个坏条目不会让整行统计失败',
+        tb15 === 5 && /fs\.lstatSync\(path\.join\(dir, f\)\)/.test(grab5(src, 'tarBackupBytes')) &&
+          /add\('backups 里的 tar\.gz', BACKUP_DIR, tarBackupBytes\)/.test(src),
+        'bytes=' + tb15);
+    } catch (e) { ok('磁盘占用里的 backups 统计只算普通 .tar.gz 文件：同名目录和无关文件不计入，单个坏条目不会让整行统计失败', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp15b, { recursive: true, force: true }); } catch (e) {}
+  }
+  try {
+    const vm15 = require('vm');
+    const cx15t = vm15.createContext({});
+    vm15.runInContext(grab5(src, 'flatComponentText') + '\n' + grab5(src, 'itemBrief'), cx15t);
+    const tx15 = cx15t.flatComponentText({ text: 'hi', with: 'not-array', extra: [{ text: '!' }, 123] });
+    const tn15 = cx15t.flatComponentText({ text: '%s', with: [123, 'x'] });
+    const bi15 = cx15t.itemBrief({ id: 'minecraft:stone', count: 1, components: { 'minecraft:custom_name': { text: 'Name', with: 'bad' } } });
+    ok('物品组件文本解析不再被畸形 with 字段打崩，数字/布尔参数正常显示并拼进 extra；畸形 custom_name JSON 对象不会让背包接口 500',
+      tx15 === 'hi!123' && tn15 === '%s 123 x' && !!bi15 && bi15.custom === 'Name' && bi15.count === 1,
+      JSON.stringify({ tx15, tn15, custom: bi15 && bi15.custom }));
+  } catch (e) { ok('物品组件文本解析不再被畸形 with 字段打崩，数字/布尔参数正常显示并拼进 extra；畸形 custom_name JSON 对象不会让背包接口 500', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm15 = require('vm');
+    const cx15i = vm15.createContext({});
+    vm15.runInContext(grab5(src, 'flatComponentText') + '\n' + grab5(src, 'itemBrief'), cx15i);
+    const evil15 = Object.create(null);
+    Object.defineProperty(evil15, '__proto__', { value: { id: 'minecraft:diamond_block', count: 64 }, enumerable: true });
+    const wrap15 = cx15i.itemBrief({ id: 'minecraft:chest', count: 1, components: { 'minecraft:container': [{ slot: 0, item: evil15 }] } });
+    ok('容器组件包装项用展开复制而不是 Object.assign：NBT 物品里带 __proto__ 字段不会改掉目标原型或借继承字段冒充物品 id',
+      !!wrap15 && Array.isArray(wrap15.container) && wrap15.container.length === 0 &&
+        /\{ \.\.\.x\.item, Slot: x\.slot \}/.test(src) && !/Object\.assign\(\{\}, x\.item, \{ Slot: x\.slot \}\)/.test(src),
+      JSON.stringify({ cont: wrap15 && wrap15.container }));
+  } catch (e) { ok('容器组件包装项用展开复制而不是 Object.assign：NBT 物品里带 __proto__ 字段不会改掉目标原型或借继承字段冒充物品 id', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

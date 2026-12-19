@@ -6442,7 +6442,7 @@ function itemBrief(it) {
   const rawCont = comps['minecraft:container'];
   const cont = Array.isArray(rawCont)
     ? rawCont.map(x => itemBrief(x && typeof x === 'object' && x.item && typeof x.item === 'object'
-      ? Object.assign({}, x.item, { Slot: x.slot }) : x)).filter(Boolean)
+      ? { ...x.item, Slot: x.slot } : x)).filter(Boolean)   // 展开而不是 Object.assign：NBT 里若带 __proto__ 键不会改掉目标原型
     : [];
   let extra = [];
   if (dmg !== undefined) extra.push('损耗 ' + dmg);
@@ -6460,10 +6460,10 @@ function itemBrief(it) {
 }
 function flatComponentText(c) {
   if (c == null) return '';
-  if (typeof c === 'string') return c;
+  if (typeof c === 'string' || typeof c === 'number' || typeof c === 'boolean') return String(c);
   if (Array.isArray(c)) return c.map(flatComponentText).join('');
   let t = String(c.text ?? c.value ?? c.translate ?? '');
-  if (c.with) t += ' ' + c.with.map(flatComponentText).join(' ');
+  if (Array.isArray(c.with)) t += ' ' + c.with.map(flatComponentText).join(' ');   // 畸形 NBT/JSON 里 with 不一定是数组，别让整个背包接口 500
   if (c.extra) t += flatComponentText(c.extra);
   return t.replace(/§./g, '').trim();
 }
@@ -6564,6 +6564,17 @@ function dirSizeSkip(p, skipPaths) {
   try { walk(p); } catch (e) { return -1; }
   return t;
 }
+// 整包备份体积：只统计普通 .tar.gz 文件，目录/符号链接不混入，单条坏了也只跳过它
+function tarBackupBytes(dir) {
+  let t = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.tar.gz')) continue;
+      try { const st = fs.lstatSync(path.join(dir, f)); if (st.isFile()) t += st.size; } catch (e) {}
+    }
+  } catch (e) {}
+  return t;
+}
 function diskReportRaw() {
   const kb = b => Math.round(b / 1024);
   const items = [];
@@ -6583,7 +6594,7 @@ function diskReportRaw() {
     items.push({ label: '世界本体 · ' + lab + '（不含快照）', bytes: Math.max(0, both.total - both.git), dir: path.relative(ROOT, w) || '.' });
     items.push({ label: 'FastBack 快照 · ' + lab + '/.git', bytes: Math.max(0, both.git), dir: path.relative(ROOT, path.join(w, '.git')) });
   }
-  add('backups 里的 tar.gz', BACKUP_DIR, p => fs.readdirSync(p).filter(f => f.endsWith('.tar.gz')).reduce((t, f) => t + fs.statSync(path.join(p, f)).size, 0));
+  add('backups 里的 tar.gz', BACKUP_DIR, tarBackupBytes);
   add('服务端日志', path.join(SERVER_DIR, 'logs'), p => dirSize(p, false));
   add('服务端模组', path.join(SERVER_DIR, 'mods'), p => dirSize(p, false));
   // 单独列这一项，但它是 mods\\ 的子集，total 里不能再算一遍（sub 标记）
@@ -6598,9 +6609,14 @@ function diskReportRaw() {
   if (CLIENT_PACK_MODS.length) {
     for (const md of CLIENT_PACK_MODS) add('客户端整合包 · ' + path.basename(path.dirname(md)), path.dirname(md), p => dirSize(p, false));
   } else items.push({ label: '客户端整合包', bytes: 0, dir: '（clientPackDirs 没配，根目录下也没找到带 jar 的 mods/）' });
-  let mrp = '';
-  try { mrp = fs.readdirSync(ROOT).filter(f => /\.mrpack$/i.test(f))[0] || ''; } catch (e) {}
-  items.push({ label: '整合包 mrpack', bytes: mrp ? fs.statSync(path.join(ROOT, mrp)).size : 0, dir: mrp || '（根目录下没有 .mrpack）' });
+  let mrp = '', mrpSize = 0;
+  try {
+    for (const f of fs.readdirSync(ROOT)) {
+      if (!/\.mrpack$/i.test(f)) continue;
+      try { const st = fs.lstatSync(path.join(ROOT, f)); if (st.isFile()) { mrp = f; mrpSize = st.size; break; } } catch (e) {}
+    }
+  } catch (e) {}
+  items.push({ label: '整合包 mrpack', bytes: mrpSize, dir: mrp || '（根目录下没有 .mrpack）' });
   add('自带 JRE', path.join(ROOT, 'tools'), p => dirSize(p, false));
   const total = items.reduce((t, x) => t + (x.sub ? 0 : Math.max(0, x.bytes)), 0);
   const st = fs.statfsSync(DISK_ROOT);
