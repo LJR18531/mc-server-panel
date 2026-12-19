@@ -916,22 +916,30 @@ function postCustomWebhook(cfg, opts) {
 // TLS 证书默认**校验**；自签名服务器要用户在 notify.json 的 smtp 里显式写 "tls":"insecure" 才放过
 // （偏离安全默认值必须由用户亲手写下来，面板不替人决定）。
 // net/tls 顶部已 require（RCON 在用），这里不重复声明
-function smtpRead(sock, code) {   // 等一行以 code 开头的应答（多行 250-xxx 也认）
+function smtpRead(sock, code) {   // 等一条以 code 终结的应答（多行 250-xxx 续行要等到 250 空格 的终结行）
   return new Promise((resolve, reject) => {
     let buf = '';
+    let timer = null;
+    const onErr = e => { sock.removeListener('data', on); clearTimeout(timer); reject(e); };
     const on = d => {
       buf += String(d);
+      // 逐行看所有已经收完的行，只认终结行（"250 文本"）：续行以 "250-" 开头，必须继续等。
+      // 以前检查的是"倒数第二行"，且把 "250-xxx" 也当成完整应答 —— 服务器把多行 EHLO 拆成两个 TCP
+      // 包时，第一包就提前 resolve（还看不到 STARTTLS），后面正常发信就会撞上对方的 530 或错位。
       const lines = buf.split(/\r?\n/);
-      if (lines.length > 1 && /^\d{3}[ -]/.test(lines[lines.length - 2] || '')) {
+      for (let i = 0; i < lines.length - 1; i++) {
+        const L = lines[i] || '';
+        if (/^\d{3}-/.test(L)) continue;
+        if (!/^\d{3}[ ]/.test(L)) continue;
         sock.removeListener('data', on);
-        const last = lines[lines.length - 2];
-        if (+last.slice(0, 3) !== code) return reject(new Error('SMTP ' + last.slice(0, 3) + ': ' + last.slice(4).slice(0, 120)));
-        resolve(last);
+        clearTimeout(timer);
+        if (+L.slice(0, 3) !== code) return reject(new Error('SMTP ' + L.slice(0, 3) + ': ' + L.slice(4).slice(0, 120)));
+        return resolve(L);
       }
     };
     sock.on('data', on);
-    sock.once('error', e => { sock.removeListener('data', on); reject(e); });
-    setTimeout(() => { sock.removeListener('data', on); reject(new Error('SMTP 等 ' + code + ' 应答超时')); }, 10000);
+    sock.once('error', onErr);
+    timer = setTimeout(() => { sock.removeListener('data', on); reject(new Error('SMTP 等 ' + code + ' 应答超时')); }, 10000);
   });
 }
 async function smtpCmd(sock, line, code) { sock.write(line + '\r\n'); return smtpRead(sock, code); }
@@ -1164,7 +1172,9 @@ function restoreProps(id) {
   for (const k of DISPLAY_MASK_KEYS) {
     if (cur[k] == null) continue;
     const re = new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm');
-    wantText = re.test(wantText) ? wantText.replace(re, k + '=' + cur[k]) : wantText + '\r\n' + k + '=' + cur[k];
+    // 回填的是"当前线上真值"：必须用函数返回，否则密钥里含 $& / $' / $$ 等序列时会被 String.replace
+    // 当成替换模式展开，回滚出来的 RCON 密码/种子就和原来不一样了。
+    wantText = re.test(wantText) ? wantText.replace(re, () => k + '=' + cur[k]) : wantText + '\r\n' + k + '=' + cur[k];
   }
   const sid = snapshotProps('（回滚 ' + id + ' 之前自动留的底）');
   fs.writeFileSync(PROPS, wantText.replace(/\r?\n/g, '\r\n'));
@@ -5145,16 +5155,21 @@ function rollbackModInstall(at, file, confirm) {
 }
 function streamToFile(req, dest, max) {
   return new Promise((resolve, reject) => {
-    let n = 0, done = false;
+    let n = 0, done = false, ws = null;
+    const rmPart = () => { try { fs.unlinkSync(dest); } catch (e2) {} };
     const fail = e => {
       if (done) return; done = true;
+      try { req.unpipe(ws); } catch (e2) {}
       try { req.destroy(); } catch (e2) {}
-      try { fs.unlinkSync(dest); } catch (e2) {}
+      // 写流要先销毁、等它 close（文件句柄关掉）再删：Windows 上句柄还开着时 unlink 会 EPERM，
+      // 旧写法把错误吞掉，半个 .part 就留在 mod-staging 里了。
+      if (ws && !ws.destroyed) { ws.once('close', rmPart); try { ws.destroy(); } catch (e2) { rmPart(); } }
+      else rmPart();
       reject(e);
     };
     const cl = +req.headers['content-length'] || 0;
     if (cl > max) return fail(new Error('文件超过 ' + Math.round(max / 1048576) + ' MB 上限'));
-    const ws = fs.createWriteStream(dest, { flags: 'wx' });
+    ws = fs.createWriteStream(dest, { flags: 'wx' });
     req.on('data', c => { n += c.length; if (n > max) fail(new Error('文件超过 ' + Math.round(max / 1048576) + ' MB 上限')); });
     req.on('aborted', () => fail(new Error('上传中断')));
     req.on('error', fail);
@@ -8084,6 +8099,10 @@ const server = http.createServer(async (req, res) => {
   // 换密码：必须带当前密码（不能让一个忘关的面板被顺手改走凭据）；换完清掉所有会话，只留这一次登录
   if (u.pathname === '/api/changepw' && req.method === 'POST') {
     if (!authInfo()) return send(400, { error: '还没设置过管理员密码' });
+    // 与 /api/login 同一道锁：把守必须放在最前（只提示"已锁定"却不拦，脚本仍能一直猜下去）。
+    const ip0 = clientIp(req);
+    const wait0 = loginGuarded(ip0);
+    if (wait0) return send(429, { error: '失败次数太多，已锁定，请 ' + wait0 + ' 秒后再试' });
     // 这条路由在主 try 之外（它必须排在"已登录"之后、"限流"之前）。readBody 失败时必须在这里
     // 自己回 400 —— 否则 rejected promise 逃出 async handler，客户端永远等不到响应。
     let b = {};
@@ -8098,6 +8117,7 @@ const server = http.createServer(async (req, res) => {
     if (String(b.new) !== String(b.confirm)) return send(400, { error: '两次输入的新密码不一致' });
     try { writeAuth(String(b.new), 'changepw'); } catch (e) { return send(500, { error: '存不下来：' + safeErr(e) }); }
     SESSIONS.clear();
+    loginFail.delete(ip0);
     audit('panel', '管理员密码已更换（所有登录会话已失效，需要重新登录）');
     return send(200, { ok: true, note: '已更换。其他浏览器需要重新登录。' }, 'application/json', { 'Set-Cookie': newSession(req) });
   }
@@ -9421,7 +9441,9 @@ WantedBy=multi-user.target
         const raw = await rcon.cmd('scoreboard players get ' + n + ' login_password');
         audit('panel', (b.reveal ? '明文查看' : '查看') + '某人密码 ' + n);
         const m = String(raw).match(/has (-?\d+) \[login_password\]/);
-        const out = (m && !b.reveal) ? String(raw).replace(m[1], maskPw(m[1])) : raw;
+        // 打码只动 "has <分数>" 里那串数字：以前用 raw.replace(m[1], …) 替换的是全文第一次出现的
+        // 同形子串，玩家名里恰好带这串数字（如 Steve123 / 密码 123）时会把名字打掉、密码反倒原样露出来。
+        const out = (m && !b.reveal) ? String(raw).replace(/(has\s+)(-?\d+)/, (s0, hd, num) => hd + maskPw(num)) : raw;
         return send(200, { out, note: /has not made any progress|unable to find|could not|none is set/i.test(String(raw)) ? '这个人还没有密码（没注册过）。' : '' });
       }
       if (a === 'set') {

@@ -28,18 +28,22 @@ function findEocd(fd, size) {
   return -1;
 }
 
-function zip64Val(extra, want) {
+// ZIP64 扩展字段（id 0x0001）里只放"普通字段放不下、被写成 0xFFFF… 的那几项"，顺序固定：
+// 未压缩大小 → 压缩大小 → 局部头偏移。哪项没溢出就不占位，所以不能按固定下标硬取：
+// 超 4GB 的包里"大小正常、只有偏移是 0xFFFFFFFF"很常见，旧写法取空/取错位，条目直接读不出来。
+// 这里返回按出现顺序的数值列表，由调用方只对值为 0xFFFFFFFF 的字段依次消费。
+function zip64Vals(extra) {
   let p = 0;
   while (p + 4 <= extra.length) {
     const id = u16(extra, p), len = u16(extra, p + 2);
     if (id === 0x0001) {
-      const q = p + 4, vals = [];
-      for (let i = 0; i < 3 && q + i * 8 + 8 <= p + 4 + len; i++) vals.push(Number(extra.readBigUInt64LE(q + i * 8)));
-      if (vals.length > want) return vals[want];
+      const q = p + 4, end = Math.min(extra.length, q + len), vals = [];
+      for (let i = 0; i < 3 && q + (i + 1) * 8 <= end; i++) vals.push(Number(extra.readBigUInt64LE(q + i * 8)));
+      return vals;
     }
     p += 4 + len;
   }
-  return null;
+  return [];
 }
 
 function open(file) {
@@ -77,10 +81,11 @@ function open(file) {
       const name = cdBuf.toString('utf8', p + 46, p + 46 + nl).replace(/\\/g, '/');
       if (el && (uncomp === 0xFFFFFFFF || comp === 0xFFFFFFFF || lho === 0xFFFFFFFF)) {
         const ex = cdBuf.subarray(p + 46 + nl, p + 46 + nl + el);
-        const v0 = zip64Val(ex, 0), v1 = zip64Val(ex, 1), v2 = zip64Val(ex, 2);
-        if (uncomp === 0xFFFFFFFF && v0 !== null) uncomp = v0;
-        if (comp === 0xFFFFFFFF && v1 !== null) comp = v1;
-        if (lho === 0xFFFFFFFF && v2 !== null) lho = v2;
+        const vals = zip64Vals(ex);
+        let vi = 0;
+        if (uncomp === 0xFFFFFFFF && vi < vals.length) uncomp = vals[vi++];
+        if (comp === 0xFFFFFFFF && vi < vals.length) comp = vals[vi++];
+        if (lho === 0xFFFFFFFF && vi < vals.length) lho = vals[vi++];
       }
       p += 46 + nl + el + cl;
       if (!name || entries.has(name)) continue;
@@ -105,10 +110,27 @@ function open(file) {
         const lh = readAt(f, it.lho, 30);
         if (lh.length < 30 || u32(lh, 0) !== SIG_LH) throw new Error('局部头损坏：' + name);
         const start = it.lho + 30 + u16(lh, 26) + u16(lh, 28);
+        // 中央目录里的 comp 也是包自己说的：先拿真实文件长度卡一道，免得一个谎报 4GB 的条目
+        // 让 readAt 去 alloc 一个 4GB 的 Buffer（RangeError / OOM）。
+        if (!(it.comp >= 0 && start + it.comp <= st.size)) throw new Error('条目越界：' + name);
         const raw = readAt(f, start, it.comp);
         if (raw.length < it.comp) throw new Error('条目越界：' + name);
-        if (it.method === 0) return Buffer.from(raw);
-        if (it.method === 8) return zlib.inflateRawSync(raw);
+        if (it.method === 0) {
+          if (maxBytes && raw.length > maxBytes) throw new Error('条目解压后过大（' + raw.length + ' 字节）：' + name);
+          return Buffer.from(raw);
+        }
+        if (it.method === 8) {
+          // inflate 这一层同样要设上限：it.uncomp 只是中央目录的声明，可以撒谎（声明 10 字节、
+          // 实际解出 10GB）。以前预检过 it.uncomp 就直接 inflateRawSync，压缩炸弹照样撑爆内存。
+          const cap = maxBytes ? maxBytes : (1 << 30);
+          try { return zlib.inflateRawSync(raw, { maxOutputLength: cap }); }
+          catch (e) {
+            if (e && (e.code === 'ERR_BUFFER_TOO_LARGE' || /larger than maxOutputLength/i.test(String(e.message)))) {
+              throw new Error('条目解压后过大（超过 ' + cap + ' 字节）：' + name);
+            }
+            throw e;
+          }
+        }
         throw new Error('不支持的压缩方式 ' + it.method + '：' + name);
       } finally { try { fs.closeSync(f); } catch (e) {} }
     },

@@ -3457,6 +3457,63 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
   ok('页面上有换密码的入口（不用删文件重启才能改凭据）',
     /id="cpw_old"/.test(page.text) && /post\('\/api\/changepw'/.test(page.text) && /onEnter\('cpw_c',changePw\)/.test(page.text),
     '设置页第一张卡 · 回车也能提交');
+  // ---------- 2026-12-19 全面审查：锁定闸 / 替换串 / SMTP 拆包 / zip64 与压缩炸弹 ----------
+  ok('换密码也受登录锁定约束（锁定中 429，换成功清掉失败计数）',
+    /const wait0 = loginGuarded\(ip0\);\s*\n\s*if \(wait0\) return send\(429/.test(src) &&
+      /SESSIONS\.clear\(\);\s*\n\s*loginFail\.delete\(ip0\);/.test(src),
+    '以前锁定只写在文案里：锁定期间带正确旧密码照样能换掉');
+  ok('回滚 server.properties 用函数回填当前真值（密钥含 $& 这类序列不会被 String.replace 展开）',
+    /wantText\.replace\(re, \(\) => k \+ '=' \+ cur\[k\]\)/.test(src), '替换串是用户数据，必须原样写回');
+  try {
+    const vmS = require('vm');
+    const iS = src.indexOf('function smtpRead(');
+    let dS = 0, jS = src.indexOf('{', iS), eS = -1;
+    for (let k = jS; k < src.length; k++) { if (src[k] === '{') dS++; else if (src[k] === '}') { dS--; if (!dS) { eS = k + 1; break; } } }
+    const cxs = { setTimeout, clearTimeout };
+    vmS.runInContext(src.slice(iS, eS), vmS.createContext(cxs));
+    const sockS = new (require('events'))();
+    let gotS = 'pending';
+    const pS = cxs.smtpRead(sockS, 250).then(v => { gotS = v; }, e => { gotS = 'ERR:' + e.message; });
+    sockS.emit('data', '250-mock.example\r\n');
+    await new Promise(r => setTimeout(r, 25));
+    const earlyS = gotS !== 'pending';
+    sockS.emit('data', '250-AUTH LOGIN\r\n250 OK\r\n');
+    await pS;
+    ok('SMTP 多行应答被 TCP 拆包时不会提前 resolve（250- 续行要等到 250 空格的终结行）',
+      !earlyS && gotS === '250 OK', '第一包后=' + (earlyS ? '提前返回 ' + gotS : '继续等待') + ' · 终值=' + gotS);
+  } catch (e) { ok('SMTP 多行应答被 TCP 拆包时不会提前 resolve（250- 续行要等到 250 空格的终结行）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  try {
+    const ZLt = require('./zip-lite.js'), zlibT = require('zlib');
+    const tz = name => path.join(os.tmpdir(), 'mcpanel-selftest-' + process.pid + '-' + name);
+    const mkZip = o => {
+      const nb = Buffer.from(o.name, 'utf8'), body = o.body;
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(o.method, 8);
+      lh.writeUInt32LE(body.length, 18); lh.writeUInt32LE(o.uncomp, 22); lh.writeUInt16LE(nb.length, 26);
+      const cdOff = 30 + nb.length + body.length;
+      let extra = Buffer.alloc(0), lhoF = 0;
+      if (o.z64) { extra = Buffer.alloc(12); extra.writeUInt16LE(1, 0); extra.writeUInt16LE(8, 2); extra.writeBigUInt64LE(0n, 4); lhoF = 0xFFFFFFFF; }
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(o.method, 10);
+      cd.writeUInt32LE(body.length, 20); cd.writeUInt32LE(o.uncomp, 24);
+      cd.writeUInt16LE(nb.length, 28); cd.writeUInt16LE(extra.length, 30); cd.writeUInt32LE(lhoF, 42);
+      const cdB = Buffer.concat([cd, nb, extra]);
+      const eo = Buffer.alloc(22);
+      eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(1, 8); eo.writeUInt16LE(1, 10); eo.writeUInt32LE(cdB.length, 12); eo.writeUInt32LE(cdOff, 16);
+      const f = tz(o.file); fs.writeFileSync(f, Buffer.concat([lh, nb, body, cdB, eo])); return f;
+    };
+    const f64 = mkZip({ file: 'z64.zip', name: 'a.txt', body: Buffer.from('hi'), uncomp: 2, method: 0, z64: true });
+    let r64 = null, r64e = '';
+    try { r64 = ZLt.open(f64).read('a.txt').toString(); } catch (e) { r64e = e.message; }
+    try { fs.unlinkSync(f64); } catch (e) {}
+    ok('zip-lite 读"只有局部头偏移是 0xFFFFFFFF"的 zip64 条目（按溢出字段顺序取值）', r64 === 'hi', r64e || ('读到 ' + JSON.stringify(r64)));
+    const bomb = zlibT.deflateRawSync(Buffer.alloc(8 * 1024 * 1024, 0x41));
+    const fb = mkZip({ file: 'bomb.zip', name: 'b.bin', body: bomb, uncomp: 10, method: 8 });
+    let blk = false, blkMsg = '';
+    try { ZLt.open(fb).read('b.bin', 1024); } catch (e) { blk = true; blkMsg = e.message; }
+    try { fs.unlinkSync(fb); } catch (e) {}
+    ok('zip-lite 拒绝"声明 10 字节、实际解出 8MB"的压缩炸弹（inflate 层有输出上限）', blk, blkMsg || '没拦住');
+  } catch (e) { ok('zip-lite 边界回归（zip64 偏移 / 压缩炸弹）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
   ok('非 Windows 有独立的指标采样路径（不再是 Windows 专属）',
     /function sampleMetricsPosix\(\)/.test(src) && /process\.platform !== 'win32'/.test(src) &&
       /function pickJavaProc\(psOut, serverDir\)/.test(src) && /if \(process\.platform !== 'win32'\) \{ return \(M\.java/.test(src),

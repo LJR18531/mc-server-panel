@@ -270,10 +270,14 @@ async function openFile(src, dest, privateKey) {
   try {
     const out = fs.openSync(tmp, 'wx');
     try {
-      const rs = fs.createReadStream(src, { start: meta.bodyStart, end: tagAt - 1, highWaterMark: 1024 * 1024 });
-      for await (const chunk of rs) {
-        const d = decipher.update(chunk);
-        if (d.length) fs.writeSync(out, d);
+      // 空明文（0 字节）加密后只有头和 16 字节 tag：此时 tagAt === bodyStart，没有密文可读。
+      // 不能建 start > end 的读流（fs.createReadStream 直接抛 ERR_OUT_OF_RANGE: start must be <= end）。
+      if (tagAt > meta.bodyStart) {
+        const rs = fs.createReadStream(src, { start: meta.bodyStart, end: tagAt - 1, highWaterMark: 1024 * 1024 });
+        for await (const chunk of rs) {
+          const d = decipher.update(chunk);
+          if (d.length) fs.writeSync(out, d);
+        }
       }
       const fin = decipher.final();
       if (fin.length) fs.writeSync(out, fin);
