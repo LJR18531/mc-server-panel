@@ -91,6 +91,11 @@
 - 崩溃分析里 Mixin 失败提示的拼写 `SpongeMixen` 改为 `SpongeMixin`。
 - 自检新增 3 条断言（BOM 快照脱敏与回滚、缺失 properties 回滚、SID 缓存/超时/异步启动锁），共 617 项。
 
+### 第八轮审查修复（2026-12-19）
+- 配置文件编辑器（`/api/file`）读写 `server.properties` 时各自重复写了一套密钥打码/回填正则，且没有先剥 BOM：BOM 开头文件若首行是 `rcon.password`，GET 会把明文密码直接返回给页面；POST 的密钥回填也匹配不到当前文件首行，用户只是改个 `motd` 保存，就会把 GET 拿到的掩码占位符当成新密码写回 `server.properties`，RCON 密码被写坏。现在 GET 统一走 `redactPropsText`（先剥 BOM 再打码），POST 抽出纯函数 `mergePropsSecrets` 先剥 BOM 再回填密钥、按占位符还原/改写 `level-seed`，并保留密码里的 `$` 字面量；配置历史 diff 正文也改用 `redactPropsText`。
+- 部署信息页的反代子路径显示写成 `d.reverseSubpath?('是 · '+esc(d.basePath||'')||'是'):'否'`，`||` 优先级低于字符串拼接，`basePath` 为空时永远显示「是 · 」，不会回落到「是」。现在按有无 `basePath` 分别显示。
+- 自检新增 2 条断言（配置编辑器 BOM 密钥往返、部署信息反代子路径文案），共 619 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。

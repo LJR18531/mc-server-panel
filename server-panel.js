@@ -1153,6 +1153,34 @@ function redactPropsText(txt) {
     txt = txt.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm'), k + '=' + PW_MASK);
   return txt;
 }
+// 配置文件编辑器（/api/file）保存 server.properties 时的密钥回填。
+// 单独提出来做纯函数：BOM 开头的文件旧逻辑匹配不到首行密钥，保存一次就会把 GET 回来的掩码
+// 占位符原样写成 rcon.password；这里统一先剥 BOM，再按原文件真值回填，level-seed 保留用户改新值。
+function mergePropsSecrets(cur, text) {
+  const c = String(cur == null ? '' : cur).replace(/^\uFEFF/, '');
+  let out = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+  for (const k of SECRET_KEYS) {
+    const esc = k.replace(/[.\\]/g, '\\$&');
+    const m = c.match(new RegExp('^' + esc + '=(.*)$', 'm'));
+    if (!m) continue;
+    const back = k + '=' + m[1];
+    // 用函数形式替换：密码里带 $ 时字符串形式会被当成 $& / $' 这类引用而改写内容
+    out = new RegExp('^' + esc + '=.*$', 'm').test(out)
+      ? out.replace(new RegExp('^' + esc + '=.*$', 'm'), () => back)
+      : out.replace(/\r?\n?$/, '\r\n') + back;
+  }
+  {
+    const k = 'level-seed';
+    const esc = k.replace(/[.\\]/g, '\\$&');
+    const m = out.match(new RegExp('^' + esc + '=(.*)$', 'm'));
+    if (m && m[1].trim() === PW_MASK) {
+      const cm = c.match(new RegExp('^' + esc + '=(.*)$', 'm'));
+      if (cm) out = out.replace(new RegExp('^' + esc + '=.*$', 'm'), () => k + '=' + cm[1]);
+      else out = out.replace(new RegExp('^' + esc + '=.*(?:\\r?\\n)?', 'm'), '');
+    }
+  }
+  return out;
+}
 // 每次要改 server.properties 之前，先把当前内容存一份并记下这次改了什么 —— 改坏了能回滚
 function snapshotProps(patchNote) {
   try {
@@ -9919,7 +9947,7 @@ WantedBy=multi-user.target
           if (!fs.existsSync(f)) return send(404, { error: '找不到这个快照' });
           const j = json(path.join(HIST_DIR, id + '.json'), {});
           return send(200, { id, note: j.note, diff: maskDiff(j.diff || propsDiff(parsePropsText(fs.readFileSync(f, 'utf8')), readProps())),
-            text: (() => { let t = fs.readFileSync(f, 'utf8'); for (const k of DISPLAY_MASK_KEYS) t = t.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm'), k + '=' + PW_MASK); return t; })() });
+            text: redactPropsText(fs.readFileSync(f, 'utf8')) });
         }
         return send(400, { error: '要 restore 还是 diff？' });
       }
@@ -10367,11 +10395,8 @@ WantedBy=multi-user.target
       if (st.size > 2e6) return send(413, { error: '文件超过 2 MB，面板编辑器不打开这么大的文件（请用本机编辑器）' });
       let text = fs.readFileSync(abs, 'utf8');
       // 只有最顶层的 server.properties 走密钥打码；config/ 下同名文件是模组自己的配置，不能套这套规则。
-      if (abs === path.resolve(PROPS))
-        // 每个密钥键都要遮，不能只遮 rcon.password（以前 management-server-secret 在这个页面是明文的）；
-        // level-seed（世界种子）也一并打码，否则读配置就能拿到种子
-        for (const k of DISPLAY_MASK_KEYS)
-          text = text.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm'), k + '=' + PW_MASK);
+      // 统一走 redactPropsText：它先剥 BOM 再对所有密钥/种子键打码，BOM 开头文件的首行密钥不会漏出来。
+      if (abs === path.resolve(PROPS)) text = redactPropsText(text);
       return send(200, { text, path: u.searchParams.get('p'), bytes: st.size });
     }
     if (u.pathname === '/api/file' && req.method === 'POST') {
@@ -10395,31 +10420,13 @@ WantedBy=multi-user.target
         if (!snapshot) return send(500, { error: '改动前的快照没存下来（panel/config-history 或 panel/file-history 不可写），已取消保存' });
       }
       let text = b.text;
-      if (abs === path.resolve(PROPS) && fs.existsSync(abs)) {
-        const cur = fs.readFileSync(abs, 'utf8');
-        // 编辑器永远读不到也改不掉这些密钥：占位符还原成原值，手打的新值一律丢弃。
-        // 原文件里本来没有这一行时不要凭空补（rcon.password 才有"丢了就补回去"的必要）。
-        for (const k of SECRET_KEYS) {
-          const re = new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=(.*)$', 'm');
-          const m = cur.match(re);
-          if (!m) continue;
-          const back = k + '=' + m[1];
-          // 用函数形式替换：密码里带 $ 时字符串形式会被当成 $& / $' 这类引用而改写内容
-          text = re.test(text) ? text.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm'), () => back)
-            : text.replace(/\r?\n?$/, '\r\n') + back;
-        }
-        // level-seed 与密钥不同：允许用户在这里显式改成新种子，但只要提交的是 GET 回来的
-        // 掩码原文，就必须还原成当前值。以前只回填 SECRET_KEYS，于是"打开 server.properties
-        // 只改 motd 再保存"会把世界种子写成那行中文提示 —— 而且是静默的。
-        {
-          const k = 'level-seed';
-          const re = new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=(.*)$', 'm');
-          const m = text.match(re);
-          if (m && m[1].trim() === PW_MASK) {
-            const cm = cur.match(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=(.*)$', 'm'));
-            if (cm) text = text.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm'), () => k + '=' + cm[1]);
-            else text = text.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*(?:\\r?\\n)?', 'm'), '');
-          }
+      if (abs === path.resolve(PROPS)) {
+        text = String(text).replace(/^\uFEFF/, '');
+        if (fs.existsSync(abs)) {
+          const cur = fs.readFileSync(abs, 'utf8');
+          // 编辑器永远读不到也改不掉这些密钥：占位符还原成原值，手打的新值一律丢弃。
+          // 原文件里本来没有这一行时不要凭空补（rcon.password 才有"丢了就补回去"的必要）。
+          text = mergePropsSecrets(cur, text);
         }
       }
       fs.writeFileSync(abs, text.replace(/\r?\n/g, '\r\n'));

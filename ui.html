@@ -4611,7 +4611,7 @@ async function loadDeploy(){
       ['init 系统',d.init||'未知'],
       ['容器',d.container?(d.containerKind?('是 · '+d.containerKind):'是'):'否'],
       ['运行身份',d.root===true?'root':d.root===false?'非 root':'未知'],
-      ['反代子路径',d.reverseSubpath?('是 · '+esc(d.basePath||'')||'是'):'否'],
+      ['反代子路径',d.reverseSubpath?(d.basePath?'是 · '+esc(d.basePath):'是'):'否'],
       ['监听面',d.listenPublic?'公网（0.0.0.0 / ::）':'本机（127.0.0.1）'],
       ['访问地址',esc((d.host||'127.0.0.1')+':'+d.port)]
     ];

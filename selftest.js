@@ -3727,8 +3727,8 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
   {
     const fp5 = src.slice(src.indexOf("u.pathname === '/api/file' && req.method === 'POST'"), src.indexOf("u.pathname === '/api/filehistory'"));
     ok('/api/file 新建尚不存在的 server.properties 不再因回填密钥读空文件抛 ENOENT（回填只在旧文件存在时做）',
-      /if \(abs === path\.resolve\(PROPS\) && fs\.existsSync\(abs\)\)/.test(fp5) &&
-        !/if \(abs === path\.resolve\(PROPS\)\) \{\s*const cur = fs\.readFileSync/.test(fp5),
+      /if \(abs === path\.resolve\(PROPS\)\) \{[\s\S]{0,400}if \(fs\.existsSync\(abs\)\) \{[\s\S]{0,300}text = mergePropsSecrets\(cur, text\);/.test(fp5) &&
+        !/if \(abs === path\.resolve\(PROPS\) && fs\.existsSync\(abs\)\) \{/.test(fp5),
       'POST 新文件时 snapshot 为 null，但旧逻辑仍 readFileSync(PROPS) 抛 ENOENT → 500');
   }
   {
@@ -4087,6 +4087,36 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         /function lockFilesAsync\(files\)/.test(src),
       'who=' + who7 + ' calls=' + calls7.length + ' sid=' + lf7._sid);
   } catch (e) { ok('lockFile 缓存当前用户 SID（四文件启动不再重复 spawn whoami）并给 whoami/icacls 加超时；启动收紧权限改异步队列，不再阻塞 listen 回调', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+
+  // ---------- 2026-12-19 第八轮审查：配置编辑器 BOM 首行密钥、反代子路径文案 ----------
+  try {
+    const vm8 = require('vm');
+    const cx8 = vm8.createContext({});
+    vm8.runInContext('const SECRET_KEYS = ["rcon.password", "management-server-secret"]; const PW_MASK = "__MASK__"; const DISPLAY_MASK_KEYS = ["rcon.password", "management-server-secret", "level-seed"];\n'
+      + grab5(src, 'redactPropsText') + '\n' + grab5(src, 'mergePropsSecrets'), cx8);
+    const cur8 = '\uFEFFrcon.password=Real$Pass\r\nlevel-seed=Seed123\r\nmotd=hi\r\n';
+    const sub8 = 'rcon.password=__MASK__\r\nlevel-seed=__MASK__\r\nmotd=new\r\n';
+    const masked8 = cx8.redactPropsText(cur8);
+    const merged8 = cx8.mergePropsSecrets(cur8, sub8);
+    const custom8 = cx8.mergePropsSecrets(cur8, sub8.replace('level-seed=__MASK__', 'level-seed=NewSeed'));
+    const noCur8 = cx8.mergePropsSecrets('motd=x\n', 'level-seed=__MASK__\nmotd=y\n');
+    ok('配置编辑器读写 BOM 开头 server.properties 的密钥：GET 统一走 redactPropsText 打码（首行不泄漏），POST 走 mergePropsSecrets 回填当前真值（密码带 $ 不被替换破坏），种子掩码回填/改新值/缺键删除都正确',
+      masked8.charCodeAt(0) !== 0xFEFF && masked8.includes('rcon.password=__MASK__') && !masked8.includes('Real$Pass') &&
+      merged8.charCodeAt(0) !== 0xFEFF && (merged8.match(/^rcon\.password=Real\$Pass$/m) || []).length === 1 && !merged8.includes('__MASK__') &&
+      merged8.includes('level-seed=Seed123') && merged8.includes('motd=new') &&
+      custom8.includes('level-seed=NewSeed') && !custom8.includes('Seed123') &&
+      !noCur8.includes('level-seed') && noCur8.includes('motd=y') &&
+      /if \(abs === path\.resolve\(PROPS\)\) text = redactPropsText\(text\);/.test(src) &&
+      /text = mergePropsSecrets\(cur, text\);/.test(src) &&
+      /text: redactPropsText\(fs\.readFileSync\(f, 'utf8'\)\)/.test(src),
+      JSON.stringify({ masked: masked8.slice(0, 60), merged: merged8.slice(0, 80), custom: custom8.slice(0, 80) }));
+  } catch (e) { ok('配置编辑器读写 BOM 开头 server.properties 的密钥：GET 统一走 redactPropsText 打码（首行不泄漏），POST 走 mergePropsSecrets 回填当前真值（密码带 $ 不被替换破坏），种子掩码回填/改新值/缺键删除都正确', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const ui8 = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+    ok('部署信息页的反代子路径显示不再被 || 优先级吞掉：有 basePath 显示「是 · 路径」（已转义），没有 basePath 显示「是」而不是「是 · 」',
+      ui8.includes("d.reverseSubpath?(d.basePath?'是 · '+esc(d.basePath):'是'):'否'") &&
+      !ui8.includes("d.reverseSubpath?('是 · '+esc(d.basePath||'')||'是'):'否'"), '检查 loadDeploy 模板');
+  } catch (e) { ok('部署信息页的反代子路径显示不再被 || 优先级吞掉：有 basePath 显示「是 · 路径」（已转义），没有 basePath 显示「是」而不是「是 · 」', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
