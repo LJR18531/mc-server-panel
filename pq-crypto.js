@@ -120,10 +120,23 @@ function unlockVault(vault, passphrase) {
   try { keys = JSON.parse(raw.toString('utf8')); } catch (e) { throw new Error('保险库私钥解出来不是 JSON'); }
   const kemPrivate = crypto.createPrivateKey(keys.kem);
   const sigPrivate = crypto.createPrivateKey(keys.sig);
+  // 保险库 JSON 里的公钥/指纹没有签名保护，私钥才有 GCM。只核对「指纹 == 公钥」拦不住
+  // 把 kemPublic / sigPublic 连同指纹一起换掉的篡改：那样新数据会用错公钥封装、签名也会对不上。
+  // 必须从解出来的私钥反推公钥，和库里的公钥逐字节比对。
+  if (!publicKeyMatchesPrivate(kemPrivate, vault.kemPublic)) throw new Error('保险库 KEM 私钥与公钥不匹配（文件可能被替换或损坏）');
+  if (!publicKeyMatchesPrivate(sigPrivate, vault.sigPublic)) throw new Error('保险库签名私钥与公钥不匹配（文件可能被替换或损坏）');
   const fp = fingerprint(vault.sigPublic);
   if (!fp || fp !== String(vault.fp || '')) throw new Error('保险库公开指纹对不上，拒绝使用');
   if (vault.kemFp && fingerprint(vault.kemPublic) !== String(vault.kemFp)) throw new Error('保险库 KEM 公钥指纹对不上，拒绝使用');
   return { kemPrivate, sigPrivate, fp, publicKey: vault.sigPublic, kemPublic: vault.kemPublic };
+}
+
+function publicKeyMatchesPrivate(privateKey, publicPem) {
+  try {
+    const a = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    const b = crypto.createPublicKey(publicPem).export({ type: 'spki', format: 'der' });
+    return a.length > 0 && a.equals(b);
+  } catch (e) { return false; }
 }
 
 function encapsulate(publicKey) {

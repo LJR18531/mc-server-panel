@@ -20,12 +20,20 @@ function readAt(fd, off, len) {
   return n === b.length ? b : b.subarray(0, Math.max(0, n));
 }
 
-// ZIP 注释最长 65535 字节，所以从尾部最多回看 64KB+22 一定找得到 EOCD
+// ZIP 注释最长 65535 字节，所以从尾部最多回看 64KB+22 一定找得到 EOCD。
+// 注释里完全可以出现 0x06054b50 这四个字节（PK\x05\x06），只往后找第一个签名会把注释误认成 EOCD，
+// 随后按注释里的垃圾值去读目录。优先认「22 + 注释长度正好到文件尾」的那一条；实在有尾随垃圾才退回宽松匹配。
 function findEocd(fd, size) {
   const back = Math.min(size, 66000);
   const tail = readAt(fd, size - back, back);
-  for (let o = tail.length - 22; o >= 0; o--) if (tail.length >= o + 4 && u32(tail, o) === SIG_EOCD) return size - back + o;
-  return -1;
+  let fallback = -1;
+  for (let o = tail.length - 22; o >= 0; o--) {
+    if (u32(tail, o) !== SIG_EOCD) continue;
+    const cl = u16(tail, o + 20);
+    if (o + 22 + cl === tail.length) return size - back + o;
+    if (fallback < 0 && o + 22 + cl <= tail.length) fallback = size - back + o;
+  }
+  return fallback;
 }
 
 // ZIP64 扩展字段（id 0x0001）里只放"普通字段放不下、被写成 0xFFFF… 的那几项"，顺序固定：
@@ -54,20 +62,30 @@ function open(file) {
     const e = findEocd(fd, st.size);
     if (e < 0) throw new Error(path.basename(file) + ' 不是合法的 ZIP/jar（找不到中央目录结尾）');
     const eo = readAt(fd, e, 22);
-    let count = u16(eo, 10), cdOff = u32(eo, 16);
-    if (cdOff === 0xFFFFFFFF || count === 0xFFFF) {          // 超过 4GB / 6.5 万条目的整合包
+    let count = u16(eo, 10), cdSize = u32(eo, 12), cdOff = u32(eo, 16);
+    if (cdOff === 0xFFFFFFFF || cdSize === 0xFFFFFFFF || count === 0xFFFF) {   // 超过 4GB / 6.5 万条目的整合包
       const loc = e - 20;
       const lb = loc >= 0 ? readAt(fd, loc, 20) : Buffer.alloc(0);
       if (lb.length === 20 && u32(lb, 0) === SIG_Z64_LOC) {
         const zo = Number(lb.readBigUInt64LE(8));
-        const z = readAt(fd, zo, 56);
-        if (z.length >= 56 && u32(z, 0) === SIG_Z64_EOCD) { count = Number(z.readBigUInt64LE(32)); cdOff = Number(z.readBigUInt64LE(48)); }
+        const z = (Number.isSafeInteger(zo) && zo >= 0 && zo + 56 <= st.size) ? readAt(fd, zo, 56) : Buffer.alloc(0);
+        if (z.length >= 56 && u32(z, 0) === SIG_Z64_EOCD) {
+          count = Number(z.readBigUInt64LE(32)); cdSize = Number(z.readBigUInt64LE(40)); cdOff = Number(z.readBigUInt64LE(48));
+        }
       }
     }
     // 一个 512MB 的"jar"可以声称有几亿个条目，中央目录会按条目数申请内存 —— 这是现成的内存炸弹。
     // 正常模组/整合包几千个条目就顶天了，超过 20 万直接拒绝，不按对方说的数去分配。
     if (count > 200000) throw new Error(path.basename(file) + ' 的条目数异常（' + count + '），拒绝读取');
-    const cdBuf = readAt(fd, cdOff, Math.min(st.size - cdOff, (count + 1) * 560));
+    if (!Number.isSafeInteger(cdOff) || cdOff < 0 || cdOff > st.size)
+      throw new Error(path.basename(file) + ' 的中央目录偏移越界');
+    // 中央目录总长以 EOCD / ZIP64 EOCD 声明的 cdSize 为准。以前按 (条目数 + 1) * 560 估上限：
+    // 只要有一条路径较长或 extra field 较大，中央目录后半截就被截掉，后面的条目静默消失
+    // （整合包 / 带长签名 extra 的 jar 实际会撞到）。仍然设 128MB 硬上限兜住畸形文件。
+    const remain = st.size - cdOff;
+    let want = cdSize > 0 ? cdSize : Math.max(560, count * 560);
+    want = Math.min(want, remain, 128 * 1024 * 1024);
+    const cdBuf = count > 0 ? readAt(fd, cdOff, want) : Buffer.alloc(0);
     entries = new Map();
     let p = 0;
     for (let i = 0; i < count; i++) {
@@ -76,6 +94,8 @@ function open(file) {
       let comp = u32(cdBuf, p + 20), uncomp = u32(cdBuf, p + 24);
       const nl = u16(cdBuf, p + 28), el = u16(cdBuf, p + 30), cl = u16(cdBuf, p + 32);
       let lho = u32(cdBuf, p + 42);
+      const recLen = 46 + nl + el + cl;
+      if (p + recLen > cdBuf.length) break;
       // 有 Windows 打包工具会把条目分隔符写成反斜杠（PowerShell 的 Compress-Archive 实测如此）：
       // ZIP 规范只认 `/`，但现实里这种包不少，不归一化的话 mods.toml / fabric.mod.json 永远找不到。
       const name = cdBuf.toString('utf8', p + 46, p + 46 + nl).replace(/\\/g, '/');
@@ -87,7 +107,7 @@ function open(file) {
         if (comp === 0xFFFFFFFF && vi < vals.length) comp = vals[vi++];
         if (lho === 0xFFFFFFFF && vi < vals.length) lho = vals[vi++];
       }
-      p += 46 + nl + el + cl;
+      p += recLen;
       if (!name || entries.has(name)) continue;
       entries.set(name, name.endsWith('/') ? { dir: true } : { name, flags, method, comp, uncomp, lho });
     }

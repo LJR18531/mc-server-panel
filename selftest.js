@@ -4141,6 +4141,117 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       '仍有内联 onclick 用 esc 拼 JS 串');
   } catch (e) { ok('内联 onclick 的 JS 字符串参数统一用 jslit（不再用只做 HTML 转义的 esc；&#39; 会被属性解码回单引号截断/注入 JS 串），模组市场无结果提示也转义', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
+  // ---------- 2026-12-19 第十轮审查：zip 中央目录/假 EOCD、定时任务卡死、切服缓存、下载哈希、保险库密钥一致性、同秒备份撞名 ----------
+  {
+    const mkZip10 = (name, data, comment) => {
+      const nm = Buffer.from(name, 'utf8'), dt = Buffer.from(data, 'utf8');
+      const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4);
+      lh.writeUInt32LE(dt.length, 18); lh.writeUInt32LE(dt.length, 22); lh.writeUInt16LE(nm.length, 26);
+      const cd = Buffer.alloc(46 + nm.length); cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(20, 4); cd.writeUInt16LE(20, 6);
+      cd.writeUInt32LE(dt.length, 20); cd.writeUInt32LE(dt.length, 24); cd.writeUInt16LE(nm.length, 28); nm.copy(cd, 46);
+      const cm = comment || Buffer.alloc(0);
+      const eo = Buffer.alloc(22); eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(1, 8); eo.writeUInt16LE(1, 10);
+      eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(lh.length + nm.length + dt.length, 16); eo.writeUInt16LE(cm.length, 20);
+      return Buffer.concat([lh, nm, dt, cd, eo, cm]);
+    };
+    const zl10 = require('./zip-lite');
+    const tmpZ10a = path.join(os.tmpdir(), 'mcpanel-zip10a-' + process.pid + '-' + Date.now() + '.zip');
+    const longName10 = 'mods/' + 'a'.repeat(1400) + '.txt';
+    let z10aOk = false, z10aRead = '';
+    try {
+      fs.writeFileSync(tmpZ10a, mkZip10(longName10, 'long-cd-ok'));
+      const z10a = zl10.open(tmpZ10a);
+      z10aOk = z10a.has(longName10);
+      if (z10aOk) z10aRead = z10a.read(longName10).toString('utf8');
+    } finally { try { fs.unlinkSync(tmpZ10a); } catch (e) {} }
+    ok('zip-lite 中央目录按 EOCD 的 cdSize 完整读取：长文件名/大 extra field 不再被 (条目数+1)*560 截断导致后面的条目静默消失',
+      z10aOk && z10aRead === 'long-cd-ok' && /let want = cdSize > 0 \? cdSize/.test(fs.readFileSync(path.join(__dirname, 'zip-lite.js'), 'utf8')),
+      'has=' + z10aOk + ' read=' + z10aRead);
+  }
+  {
+    const mkZip10b = (name, data, comment) => {
+      const nm = Buffer.from(name, 'utf8'), dt = Buffer.from(data, 'utf8');
+      const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4);
+      lh.writeUInt32LE(dt.length, 18); lh.writeUInt32LE(dt.length, 22); lh.writeUInt16LE(nm.length, 26);
+      const cd = Buffer.alloc(46 + nm.length); cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(20, 4); cd.writeUInt16LE(20, 6);
+      cd.writeUInt32LE(dt.length, 20); cd.writeUInt32LE(dt.length, 24); cd.writeUInt16LE(nm.length, 28); nm.copy(cd, 46);
+      const cm = comment || Buffer.alloc(0);
+      const eo = Buffer.alloc(22); eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(1, 8); eo.writeUInt16LE(1, 10);
+      eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(lh.length + nm.length + dt.length, 16); eo.writeUInt16LE(cm.length, 20);
+      return Buffer.concat([lh, nm, dt, cd, eo, cm]);
+    };
+    const zl10b = require('./zip-lite');
+    const tmpZ10b = path.join(os.tmpdir(), 'mcpanel-zip10b-' + process.pid + '-' + Date.now() + '.zip');
+    let z10bOk = false, z10bRead = '';
+    try {
+      const fake = Buffer.concat([Buffer.from('PK\x05\x06', 'latin1'), Buffer.alloc(18, 0x41), Buffer.from(' 注释里的假 EOCD', 'utf8')]);
+      fs.writeFileSync(tmpZ10b, mkZip10b('a.txt', 'eocd-comment-ok', fake));
+      const z10b = zl10b.open(tmpZ10b);
+      z10bOk = z10b.has('a.txt');
+      if (z10bOk) z10bRead = z10b.read('a.txt').toString('utf8');
+    } finally { try { fs.unlinkSync(tmpZ10b); } catch (e) {} }
+    ok('zip-lite 找 EOCD 时不会被 ZIP 注释里的假 PK\\x05\\x06 签名骗走（优先匹配注释长度正好到文件尾的那条）',
+      z10bOk && z10bRead === 'eocd-comment-ok' && /o \+ 22 \+ cl === tail\.length/.test(fs.readFileSync(path.join(__dirname, 'zip-lite.js'), 'utf8')),
+      'has=' + z10bOk + ' read=' + z10bRead);
+  }
+  try {
+    ok('定时任务调度不再一抛异常就永久卡死：jobTick 用 finally 释放 jobsBusy，jobs.json 里坏掉的 cmds 降级成单条任务报错；无效 nextRun/runAt 的 once 任务停用并说明原因',
+      /finally\s*\{\s*jobsBusy = false;\s*\}/.test(src) &&
+      /try \{ cmds = cleanCmds\(j\.cmds \|\| \[\]\); \} catch \(e\) \{ err = '任务指令不合法：'/.test(src) &&
+      /!Number\.isFinite\(j\.nextRun\) \|\| j\.nextRun <= 0/.test(src) &&
+      /kind === 'once' && !\(Number\.isFinite\(\+o\.runAt\) && \+o\.runAt > 0\)/.test(src),
+      '检查 jobTick / runJob / loadJobs / newJob');
+  } catch (e) { ok('定时任务调度不再一抛异常就永久卡死：jobTick 用 finally 释放 jobsBusy，jobs.json 里坏掉的 cmds 降级成单条任务报错；无效 nextRun/runAt 的 once 任务停用并说明原因', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const rp10 = src.slice(src.indexOf('function reapplyPaths()'), src.indexOf('// 面板目录类配置的四个键'));
+    ok('切换服务端目录时清掉按当前服缓存的运行态：在线名单 regCache、能力探测 CAPS、数据包 DPACK、假人撤回/失败节流与 dollNames，不再把上一台的结论带给新服',
+      /regCache = \{ at: 0, count: null, names: null \};/.test(rp10) &&
+      /CAPS = \{ at: 0, val: null \};/.test(rp10) &&
+      /DPACK = \{ at: 0, enabled: \[\], available: \[\], guard: null, raw: '', error: '' \};/.test(rp10) &&
+      /deployFail\[k\]/.test(rp10) && /deployHist\[k\]/.test(rp10) && /deployHold\[k\]/.test(rp10) && /dollNames\.clear\(\)/.test(rp10),
+      '检查 reapplyPaths 重置清单');
+  } catch (e) { ok('切换服务端目录时清掉按当前服缓存的运行态：在线名单 regCache、能力探测 CAPS、数据包 DPACK、假人撤回/失败节流与 dollNames，不再把上一台的结论带给新服', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm10 = require('vm');
+    const cx10 = vm10.createContext({ fs, crypto });
+    vm10.runInContext(grab5(src, 'hashFileAlgorithms'), cx10);
+    const hf10 = path.join(os.tmpdir(), 'mcpanel-hash10-' + process.pid + '-' + Date.now() + '.bin');
+    let gotH10 = { sha1: '', sha512: '' };
+    try { fs.writeFileSync(hf10, 'download-integrity-check'); gotH10 = await cx10.hashFileAlgorithms(hf10, ['sha1', 'sha512']); }
+    finally { try { fs.unlinkSync(hf10); } catch (e) {} }
+    const exp10 = Buffer.from('download-integrity-check');
+    const st10 = src.slice(src.indexOf('async function stageMarketProject'), src.indexOf('function moveModFile'));
+    ok('外部模组下载同时校验源站提供的 SHA-512（不再在缺 sha1 时完全跳过校验；sha1/sha512 一次读盘算出，缺 sha1 时落库用实际算出的 sha1）',
+      gotH10.sha1 === crypto.createHash('sha1').update(exp10).digest('hex') &&
+      gotH10.sha512 === crypto.createHash('sha512').update(exp10).digest('hex') &&
+      /res\.file\.sha512/.test(st10) && /if \(want512 && got512 !== want512\)/.test(st10) &&
+      /String\(res\.file\.sha1 \|\| gotHashes\.sha1 \|\| ''\)/.test(st10),
+      JSON.stringify(gotH10).slice(0, 100));
+  } catch (e) { ok('外部模组下载同时校验源站提供的 SHA-512（不再在缺 sha1 时完全跳过校验；sha1/sha512 一次读盘算出，缺 sha1 时落库用实际算出的 sha1）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm10b = require('vm');
+    const pqSrc10 = fs.readFileSync(path.join(__dirname, 'pq-crypto.js'), 'utf8');
+    const cxPq10 = vm10b.createContext({ crypto });
+    vm10b.runInContext(grab5(pqSrc10, 'publicKeyMatchesPrivate'), cxPq10);
+    const k1 = crypto.generateKeyPairSync('ed25519'), k2 = crypto.generateKeyPairSync('ed25519');
+    const pub1 = k1.publicKey.export({ type: 'spki', format: 'pem' }), pub2 = k2.publicKey.export({ type: 'spki', format: 'pem' });
+    ok('解锁 PQ 保险库时从私钥反推公钥并与库里的 kemPublic/sigPublic 比对（连同指纹一起替换公钥的篡改也会被拒），不再只核对指纹==库内公钥',
+      cxPq10.publicKeyMatchesPrivate(k1.privateKey, pub1) === true &&
+      cxPq10.publicKeyMatchesPrivate(k1.privateKey, pub2) === false &&
+      cxPq10.publicKeyMatchesPrivate(k1.privateKey, 'not-a-key') === false &&
+      /publicKeyMatchesPrivate\(kemPrivate, vault\.kemPublic\)/.test(pqSrc10) &&
+      /publicKeyMatchesPrivate\(sigPrivate, vault\.sigPublic\)/.test(pqSrc10),
+      '检查 publicKeyMatchesPrivate 与 unlockVault 调用');
+  } catch (e) { ok('解锁 PQ 保险库时从私钥反推公钥并与库里的 kemPublic/sigPublic 比对（连同指纹一起替换公钥的篡改也会被拒），不再只核对指纹==库内公钥', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const bk10 = src.slice(src.indexOf('async function backupZipNowInner'), src.indexOf('async function backupZipNowInner') + 2600);
+    ok('整包备份在文件名同一秒撞名时顺延一秒找空位（不会覆盖同秒已有的合法包，校验失败删文件时也不会连带毁掉上一份备份）',
+      /for \(let i = 0; i < 120; i\+\+\)/.test(bk10) &&
+      /if \(!fs\.existsSync\(out\) && !fs\.existsSync\(out \+ '\.json'\)\) \{ pickedOut = true; break; \}/.test(bk10) &&
+      /stampD = new Date\(stampD\.getTime\(\) \+ 1000\)/.test(bk10) &&
+      /备份文件名一直撞名/.test(bk10), '检查 backupZipNowInner');
+  } catch (e) { ok('整包备份在文件名同一秒撞名时顺延一秒找空位（不会覆盖同秒已有的合法包，校验失败删文件时也不会连带毁掉上一份备份）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&
@@ -4687,15 +4798,38 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     const env2 = Object.assign({}, process.env, { MC_PANEL_NO_BROWSER: '1', MC_PANEL_TOKEN: TK2, MC_PANEL_PORT: String(P2) });
     for (const k of ['MC_PANEL_SERVER', 'MC_PANEL_BACKUPS', 'MC_PANEL_CLIENT_PACKS', 'MC_PANEL_ASSET_JAR', 'MC_PANEL_HOST', 'MC_PANEL_HOSTS', 'MC_PANEL_START', 'MC_PANEL_XMX']) delete env2[k];
     const H2 = { 'x-panel-token': TK2, 'Content-Type': 'application/json' };
-    const call2 = (method, p, body) => new Promise(rs => {
+    const call2 = (method, p, body, ms) => new Promise(rs => {
       const data = body ? JSON.stringify(body) : null;
-      const q = http.request({ host: '127.0.0.1', port: P2, path: p, method, headers: data ? Object.assign({ 'Content-Length': Buffer.byteLength(data) }, H2) : H2 },
+      const q = http.request({ host: '127.0.0.1', port: P2, path: p, method, agent: false,
+        headers: data ? Object.assign({ 'Content-Length': Buffer.byteLength(data) }, H2) : H2 },
         s => { let b = ''; s.on('data', d => { b += d; }); s.on('end', () => { let j = {}; try { j = JSON.parse(b); } catch (e) {} rs({ status: s.statusCode, j }); }); });
-      q.on('error', e => rs({ status: 0, j: { err: e.message } })); if (data) q.write(data); q.end();
+      q.on('error', e => rs({ status: 0, j: { err: e.message } }));
+      // 默认给 30 秒：POST /api/paths 会写配置并同步收紧 tmp 文件权限，Windows 上 icacls 慢时可能超过 5 秒
+      q.setTimeout(ms || 30000, () => { q.destroy(); rs({ status: 0, j: { err: 'timeout' } }); });
+      if (data) q.write(data); q.end();
     });
     const wait2 = ms => new Promise(r => setTimeout(r, ms));
+    // 新拷贝到 temp 的实例在 Windows 上可能被扫描拖到几秒；固定等 2.6 秒会假失败。等 HTTP 真就绪再往下走。
+    const waitUp2 = async child => {
+      const dl = Date.now() + 45000;
+      while (Date.now() < dl) {
+        if (child.exitCode !== null) throw new Error('临时实例提前退出（exit=' + child.exitCode + '）');
+        if ((await call2('GET', '/api/whoami', null, 2000)).status === 200) return;
+        await wait2(120);
+      }
+      throw new Error('临时实例 45 秒内没起来');
+    };
+    // 杀实例要等 exit：三个实例共用同一端口，上一个人还占着端口下一个就起不来（固定等 700ms 也会偶发）
+    const stop2 = child => new Promise(rs => {
+      if (!child || child.exitCode !== null) return rs();
+      let done = false;
+      const fin = () => { if (!done) { done = true; rs(); } };
+      child.once('exit', fin);
+      try { child.kill(); } catch (e) { fin(); }
+      setTimeout(fin, 6000);
+    });
     let c2 = cp.spawn(process.execPath, [path.join(T2, 'server-panel.js'), '--server', SA], { env: env2, stdio: 'ignore' });
-    await wait2(2600);
+    await waitUp2(c2);
     const g1 = await call2('GET', '/api/paths');
     const srcA = String(((g1.j.items || []).find(x => x.key === 'serverDir') || {}).src || '');
     const w1 = await call2('POST', '/api/paths', { set: { serverDir: SB } });
@@ -4709,7 +4843,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     // 掺一个不存在的必须整条拒（一个都不写），这是上面那条"逐个查"能测成的前提
     const cpMISS = path.join(T2, '根本没有这一层');
     const wBad2 = await call2('POST', '/api/paths', { set: { clientPackDirs: [SA, cpMISS] } });
-    c2.kill(); await wait2(700);
+    await stop2(c2);
     // 界面这一侧要看到"一个在、一个不在"的样子，只能手写配置文件（API 会正确地拒收）：
     // 手改 panel.config.json 本来就是 README 教过的用法。
     try {
@@ -4719,12 +4853,12 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       fs.writeFileSync(cf, JSON.stringify(j, null, 2) + '\n');
     } catch (e) {}
     const c3 = cp.spawn(process.execPath, [path.join(T2, 'server-panel.js')], { env: env2, stdio: 'ignore' });
-    await wait2(2600);
+    await waitUp2(c3);
     const g3 = await call2('GET', '/api/paths');
     const afterRestart = String(((g3.j.items || []).find(x => x.key === 'serverDir') || {}).value || '');
     const cpBAD = ((g3.j.items || []).find(x => x.key === 'clientPackDirs') || {});
     const cfgTxt = (() => { try { return fs.readFileSync(path.join(T2, 'panel.config.json'), 'utf8'); } catch (e) { return ''; } })();
-    c3.kill(); await wait2(500);
+    await stop2(c3);
     // 文件里写 `"clientPackDirs": []`（把条目删光是最自然的编辑）+ 环境变量给了值：
     // 旧写法 `f.clientPackDirs || 环境变量` 里 `[]` 是 truthy，环境变量的值被整个丢掉，
     // 可"这个值是谁给的"又报成环境变量 —— 界面自相矛盾。
@@ -4736,9 +4870,9 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     } catch (e) {}
     const c4 = cp.spawn(process.execPath, [path.join(T2, 'server-panel.js')],
       { env: Object.assign({}, env2, { MC_PANEL_CLIENT_PACKS: SB }), stdio: 'ignore' });
-    await wait2(2600);
+    await waitUp2(c4);
     const cpEnv = (((await call2('GET', '/api/paths')).j || {}).items || []).find(x => x.key === 'clientPackDirs') || {};
-    c4.kill(); await wait2(400);
+    await stop2(c4);
     fs.rmSync(T2, { recursive: true, force: true });
     sub = {
       status: srcA.indexOf('命令行') >= 0 && w1.status === 200 && Object.keys(w1.j.shadow || {}).length === 1 &&

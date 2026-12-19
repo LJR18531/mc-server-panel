@@ -1946,6 +1946,15 @@ function reapplyPaths() {
   spawnCache = { at: 0, val: null };          // 出生点/维度也是从世界目录读的
   RUNTIME_CACHE = { at: 0, val: null };       // 模组页的服务端版本/加载器是按目录探测的
   SCAN_CACHE = { at: 0, items: [], truncated: false };  // 附近服务端列表也重置
+  // 下面这些也是"按当前服"算出来的短缓存/运行态：切服后不重置会把上一台的名字、能力、数据包、
+  // 假人撤回冷却/失败节流原样带过来（最坏是旧服的 RCON 名字被拿去判新服安全项）。
+  regCache = { at: 0, count: null, names: null };
+  CAPS = { at: 0, val: null };
+  DPACK = { at: 0, enabled: [], available: [], guard: null, raw: '', error: '' };
+  for (const k of Object.keys(deployFail)) delete deployFail[k];
+  for (const k of Object.keys(deployHist)) delete deployHist[k];
+  for (const k of Object.keys(deployHold)) delete deployHold[k];
+  dollNames.clear();
   return { serverDir: SERVER_DIR, kind: KIND.kind, label: KIND.label, rcon: KIND.rcon,
     backupDir: BACKUP_DIR, packs: CLIENT_PACK_MODS.length, worlds: allWorldDirs(true).length,
     found: !!SERVER_DIR && hasWorld(SERVER_DIR) };
@@ -2341,7 +2350,12 @@ function loadJobs() {
   const now = Date.now();
   for (const j of JOBS) {
     if (!j.enabled) continue;
-    if (j.kind === 'once') { if (j.nextRun < now - 60000) { j.enabled = false; j.lastError = '一次性任务在面板关闭期间过期，已停用（没有补跑）'; } continue; }
+    if (j.kind === 'once') {
+      // NaN/0 的 nextRun 既不会过期也不会触发（jobTick 会跳过），会以"启用中"挂在列表里永远不跑；直接停用并写明原因
+      if (!Number.isFinite(j.nextRun) || j.nextRun <= 0) { j.enabled = false; j.lastError = '一次性任务缺少有效的执行时间，已停用'; }
+      else if (j.nextRun < now - 60000) { j.enabled = false; j.lastError = '一次性任务在面板关闭期间过期，已停用（没有补跑）'; }
+      continue;
+    }
     if (j.nextRun < now - 90000 || !Number.isFinite(j.nextRun)) { j.nextRun = computeNext(j, now); j.missed = (j.missed || 0) + 1; }
   }
   saveJobs();
@@ -2650,10 +2664,13 @@ let jobsBusy = false;
 async function runJob(j) {
   j.lastRun = Date.now();
   const startedAt = j.lastRun;
-  const cmds = cleanCmds(j.cmds || []);
   let err = '';
+  // jobs.json 可能被手改过/旧版本写过：坏掉的 cmds 不能让 cleanCmds 把整轮调度抛停（jobTick 以前还没用 finally
+  // 释放 jobsBusy，抛一次后所有定时任务就永久卡死），这里降级成这条任务报错，调度继续。
+  let cmds = [];
+  try { cmds = cleanCmds(j.cmds || []); } catch (e) { err = '任务指令不合法：' + (e.message || String(e)); }
   if (cmds.length) {
-    try { await rcon.run(cmds); } catch (e) { err = e.message || String(e); }
+    try { await rcon.run(cmds); } catch (e) { err = (err ? err + ' / ' : '') + (e.message || String(e)); }
   }
   if (j.act === 'restart') {
     if (cmds.length) await new Promise(r => setTimeout(r, 1500));
@@ -2745,7 +2762,7 @@ async function jobTick() {
       await runJob(j);
     }
   } catch (e) { audit('err', '定时任务循环异常：' + e.message); }
-  jobsBusy = false;
+  finally { jobsBusy = false; }     // 任何意外都必须释放忙锁，否则之后再也不会触发定时任务
 }
 // 「这条 give/clear 到底成没成」的唯一判据。26.3 把"No player was found"这类失败放在**回文**里，
 // err 字段是空的 —— 只判 `!err` 就会把一次没发出去的发放显示成"已发放"（台账里就有这种行）。
@@ -2765,7 +2782,7 @@ function newJob(o) {
     const e = new Error('每周任务要给 weekday（1=周一 … 7=周日），现在是「' + String(o.weekday == null ? '空' : o.weekday).slice(0, 12) + '」'); e.badRequest = true; throw e;
   }
   if (kind === 'interval' && !(+o.everyMin >= 1 && +o.everyMin <= 7 * 1440)) { const e = new Error('间隔要在 1 分钟到 7 天之间'); e.badRequest = true; throw e; }
-  if (kind === 'once' && !(+o.runAt > 0)) { const e = new Error('一次性任务要给 runAt（毫秒时间戳）'); e.badRequest = true; throw e; }
+  if (kind === 'once' && !(Number.isFinite(+o.runAt) && +o.runAt > 0)) { const e = new Error('一次性任务要给 runAt（毫秒时间戳）'); e.badRequest = true; throw e; }
   // 任务名是自由文本，但它同时会进审计日志、通知标题和表格：带换行就等于往审计里伪造一条记录，
   // 带别的控制字符会把终端里的历史搅成乱码。和 kind 一样拒掉，不清洗后收下（悄悄改写用户输入是本面板明令禁止的）。
   const rawName = String(o.name == null ? '' : o.name);
@@ -4040,7 +4057,15 @@ async function backupZipNowInner() {
     byName.set(nm, w);
   }
   try { fs.mkdirSync(BACKUP_DIR, { recursive: true }); } catch (e) {}
-  const out = path.join(BACKUP_DIR, 'world-' + stampTs(new Date()) + '.tar.gz');
+  // 文件名只到秒：同一秒内连做两次备份会撞名，后一次 tar 直接把前一个合法包覆盖掉（校验失败时还会把它删掉）。
+  // 撞名就顺延一秒找空位，保持 world-YYYYMMDD-HHMMSS 的原格式（trimOldZips / listZipBackups 都只认这个形状）。
+  let stampD = new Date(), out = '', pickedOut = false;
+  for (let i = 0; i < 120; i++) {
+    out = path.join(BACKUP_DIR, 'world-' + stampTs(stampD) + '.tar.gz');
+    if (!fs.existsSync(out) && !fs.existsSync(out + '.json')) { pickedOut = true; break; }
+    stampD = new Date(stampD.getTime() + 1000);
+  }
+  if (!pickedOut) return 'BACKUP_FAILED 备份文件名一直撞名（同一秒内已有太多同名包），先清理旧备份再试';
   // 按父目录分组，每组一个 -C，条目名保持相对 —— 解包时才能原样放回原位
   const args = ['--exclude', '.git', '--exclude', 'session.lock', '--exclude', 'session.lock.recovery', '-czf', out];
   const byParent = new Map();
@@ -4897,15 +4922,16 @@ function readModMeta(file, displayName) {
   if (!out.name) out.name = out.id;
   return out;
 }
-function sha1File(p) {
+function hashFileAlgorithms(p, algs) {
   return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha1');
+    const hs = (Array.isArray(algs) && algs.length ? algs : ['sha1']).map(a => [a, crypto.createHash(a)]);
     const s = fs.createReadStream(p);
-    s.on('data', d => h.update(d));
-    s.on('end', () => resolve(h.digest('hex')));
+    s.on('data', d => { for (const [, h] of hs) h.update(d); });
+    s.on('end', () => { const out = {}; for (const [a, h] of hs) out[a] = h.digest('hex'); resolve(out); });
     s.on('error', reject);
   });
 }
+function sha1File(p) { return hashFileAlgorithms(p, ['sha1']).then(h => h.sha1); }
 function safeFileName(name, ext) {
   let b = path.basename(String(name || '')).replace(/[\x00-\x1f\u007f<>:"/\\|?*]/g, '_').trim();
   if (!b || b === '.' || b === '..') b = 'upload' + (ext || '');
@@ -5483,12 +5509,18 @@ async function stageMarketProject(source, projectId, opts) {
       const id = crypto.randomBytes(8).toString('hex');
       const ext = path.extname(fname).toLowerCase();
       const dest = path.join(MOD_STAGING, id + ext);
+      let gotHashes = { sha1: '' };
       try {
         await fetchUrlToFile(res.file.url, dest, MOD_MAX);
-        if (res.file.sha1) {
-          const got = (await sha1File(dest)).toLowerCase();
-          if (got !== String(res.file.sha1).toLowerCase()) throw new Error('SHA1 对不上（可能是下载镜像/代理改过内容）');
-        }
+        const want1 = String(res.file.sha1 || '').trim().toLowerCase();
+        const want512 = String(res.file.sha512 || '').trim().toLowerCase();
+        // 以前只看 sha1：源站只给 sha512（或 sha1 缺失）时等于完全不校验；现在有一份就校验一份。
+        // sha1 总是顺手算出来写进暂存记录，后续更新扫描/指纹比对都要用。
+        gotHashes = await hashFileAlgorithms(dest, want512 ? ['sha1', 'sha512'] : ['sha1']);
+        const got1 = String(gotHashes.sha1 || '').toLowerCase();
+        const got512 = String(gotHashes.sha512 || '').toLowerCase();
+        if (want1 && got1 !== want1) throw new Error('SHA1 对不上（可能是下载镜像/代理改过内容）');
+        if (want512 && got512 !== want512) throw new Error('SHA-512 对不上（可能是下载镜像/代理改过内容）');
       } catch (e) {
         try { fs.unlinkSync(dest); } catch (e2) {}
         errors.push((res.title || fname) + '：' + (e.message || e));
@@ -5511,7 +5543,7 @@ async function stageMarketProject(source, projectId, opts) {
       const findings = modFindings(meta, target, { runtime: rt, installed, batch, fileName: fname });
       const rec = { id, at: Date.now(), name: fname, file: id + ext, target, size: fs.statSync(dest).size,
         serverDir: SERVER_DIR, stageRuntime: { mc: rt.mc, kind: rt.kind, label: rt.kindLabel },
-        sha1: res.file.sha1 || '', source: (res.source || source) + ' · ' + (res.title || res.slug || res.projectId),
+        sha1: String(res.file.sha1 || gotHashes.sha1 || '').toLowerCase(), source: (res.source || source) + ' · ' + (res.title || res.slug || res.projectId),
         market: { source: res.source || source, projectId: String(res.projectId), versionId: res.versionId || '', versionName: res.versionName || '', url: res.url || '' },
         meta, findings };
       if (!writeJsonSafe(path.join(MOD_STAGING, id + '.json'), rec)) {
