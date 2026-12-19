@@ -6191,23 +6191,48 @@ async function refreshDatapacks(force) {
   return DPACK;
 }
 
+const CRASH_FILE_RE = /^crash-[\w.:\- ]{1,80}\.txt$/;
+// 只读文件开头一小段：崩溃报告可能很大，以前 readFileSync 整份读进来再 slice，
+// 大文件会把内存和事件循环一起拖住（列表每份都要读一次 Description）。
+function readCrashHead(p, maxBytes, enc) {
+  let fd = -1;
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isFile()) return null;          // 目录、符号链接都不当成普通崩溃报告
+    fd = fs.openSync(p, 'r');
+    const len = Math.min(maxBytes, Math.max(1, st.size));
+    const buf = Buffer.alloc(len);
+    const n = fs.readSync(fd, buf, 0, len, 0);
+    return buf.slice(0, n).toString(enc);
+  } catch (e) { return null; }
+  finally { if (fd >= 0) try { fs.closeSync(fd); } catch (e) {} }
+}
 function crashes() {
-  try { return fs.readdirSync(path.join(SERVER_DIR, 'crash-reports')).map(f => {
-    const st = fs.statSync(path.join(SERVER_DIR, 'crash-reports', f));
-    // 顺手把崩溃报告里的 Description 行带出来：列表上就能看出是模组加载失败还是世界数据炸了，
-    // 不用一个个点开
-    let desc = '';
-    try {
-      const head = fs.readFileSync(path.join(SERVER_DIR, 'crash-reports', f), 'latin1').slice(0, 4000);
-      const m = head.match(/^Description: (.+)$/m);
-      desc = m ? m[1].trim().slice(0, 120) : '';
-    } catch (e) {}
-    return { file: f, mtime: st.mtimeMs, size: st.size, desc };
-  }).sort((a, b) => b.mtime - a.mtime).slice(0, 12); } catch (e) { return []; }
+  try {
+    const dir = path.join(SERVER_DIR, 'crash-reports');
+    const out = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!CRASH_FILE_RE.test(f)) continue;  // 解压工具留下的目录/说明文件/符号链接不能混进崩溃列表
+      try {
+        const p = path.join(dir, f);
+        const st = fs.lstatSync(p);
+        if (!st.isFile()) continue;
+        // 顺手把崩溃报告里的 Description 行带出来：列表上就能看出是模组加载失败还是世界数据炸了，
+        // 不用一个个点开
+        const head = readCrashHead(p, 4000, 'latin1') || '';
+        const m = head.match(/^Description: (.+)$/m);
+        out.push({ file: f, mtime: st.mtimeMs, size: st.size, desc: m ? m[1].trim().slice(0, 120) : '' });
+      } catch (e) {}
+    }
+    return out.sort((a, b) => b.mtime - a.mtime).slice(0, 12);
+  } catch (e) { return []; }
 }
 function crashHead(name) {
-  try { return fs.readFileSync(path.join(SERVER_DIR, 'crash-reports', name), 'utf8').split(/\r?\n/).slice(0, 30).join('\n'); }
-  catch (e) { return '(读不到)'; }
+  const f = String(name || '');
+  if (!CRASH_FILE_RE.test(f)) return '(读不到)';
+  const text = readCrashHead(path.join(SERVER_DIR, 'crash-reports', f), 65536, 'utf8');
+  if (text === null) return '(读不到)';
+  return text.split(/\r?\n/).slice(0, 30).join('\n');
 }
 
 // ---- 读 jar 里的元信息：统一走 zip-lite（零依赖、按 fd 懒读）----
@@ -6583,9 +6608,11 @@ async function verifyBackup(file) {
   // 只认一套的话，别人用 1.20/1.21 打的包会被判成「一个玩家都没有」，而包其实是完整的。
   const datCount = names.filter(n => /(?:players\/data|playerdata)\/[0-9a-fA-F-]{36}\.dat$/.test(n)).length;
   const regionCount = names.filter(n => /\.mca$/.test(n)).length;
-  const problems = [];
+  const problems = [], warnings = [];
   if (!has('level.dat')) problems.push('缺 level.dat：这份备份不能用来恢复世界');
-  if (datCount === 0) problems.push('两种玩家目录（players/data 与 playerdata）里都没有 .dat：背包/位置/经验不会恢复');
+  // 全新/还没人进过的服本来就没有玩家 .dat：当成硬问题会把一份完全健康的备份判成“别当唯一保险”。
+  // 只有明确缺玩家目录才提醒（放在 warnings 里，不改变 ok）。
+  if (datCount === 0) warnings.push('两种玩家目录（players/data 与 playerdata）里都没有 .dat：如果这服还没人进过是正常的；如果曾经有人玩过，背包/位置/经验可能没备份进去');
   if (regionCount === 0) problems.push('一个区块文件都没有：地形是空的');
   if (names.some(n => n === 'session.lock' || n.endsWith('/session.lock'))) problems.push('打包时包含了 session.lock（说明打包瞬间服务器在跑，内容可能不一致）');
   if (names.some(n => n.includes('/.git/'))) problems.push('包含了 world/.git（FastBack 快照历史），体积会大很多');
@@ -6622,7 +6649,7 @@ async function verifyBackup(file) {
     // stats 同样两代布局都要认，否则老式包里的进度统计永远显示 0。
     stats: names.filter(n => /(?:players\/stats|stats)\/[0-9a-fA-F-]{36}\.json$/.test(n)).length,
     datapacks: names.filter(n => /(^|\/)datapacks\//.test(n)).length,
-    problems, ok: problems.length === 0, layoutWarn, restoreSteps,
+    problems, warnings, ok: problems.length === 0, layoutWarn, restoreSteps,
     restoreHint: restoreSteps.length
       ? '关服 → 先把现有世界目录改名留底 → 按下面 restoreSteps 解到各自的原父目录 → 进控制台执行 backup init 重建快照历史'
       : '关服 → 把现有世界目录改名留底 → 在服务端目录执行 tar -xzf "<备份目录>/' + file + '" -C "." → 会解出 world/（多世界包会解出多个同级世界目录，按 level-name 放回）→ 进控制台执行 backup init 重建快照历史'
@@ -9932,7 +9959,7 @@ WantedBy=multi-user.target
     if (u.pathname === '/api/crash' && req.method === 'POST') {
       const b = await readBody(req);
       const f = String(b.file || '');
-      if (!/^crash-[\w.:\- ]{1,80}\.txt$/.test(f)) return send(400, { error: '文件名不合法' });
+      if (!CRASH_FILE_RE.test(f)) return send(400, { error: '文件名不合法' });
       return send(200, { text: crashHead(f) });
     }
     // 崩溃自动分析：只读报告文本；不联网、不执行、不改模组。
@@ -9940,13 +9967,15 @@ WantedBy=multi-user.target
       const b = await readBody(req);
       const files = crashes();
       const want = String(b.file || '').trim() || (files[0] && files[0].file) || '';
-      if (!/^crash-[\w.:\- ]{1,80}\.txt$/.test(want)) return send(400, { error: '文件名不合法' });
+      if (!CRASH_FILE_RE.test(want)) return send(400, { error: '文件名不合法' });
       const p = path.join(SERVER_DIR, 'crash-reports', want);
-      if (!fs.existsSync(p)) return send(404, { error: '没有这份崩溃报告' });
+      let cst = null;
+      try { cst = fs.lstatSync(p); } catch (e) {}
+      if (!cst) return send(404, { error: '没有这份崩溃报告' });
+      if (!cst.isFile()) return send(400, { error: '只能分析普通的崩溃报告文件（目录/符号链接都不认）' });
       let text = '';
       try {
-        const st = fs.statSync(p);
-        if (st.size > 8 * 1048576) return send(400, { error: '报告超过 8 MB，面板只分析这个尺寸以内的文件' });
+        if (cst.size > 8 * 1048576) return send(400, { error: '报告超过 8 MB，面板只分析这个尺寸以内的文件' });
         text = fs.readFileSync(p, 'utf8');
       } catch (e) { return send(500, { error: '读不到崩溃报告：' + e.message }); }
       const modRows = mods().map(m => ({ file: m.file, id: m.modId, name: m.name, version: m.version }));

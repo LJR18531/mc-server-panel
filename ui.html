@@ -3167,6 +3167,7 @@ async function verifyB(){const f=$('vfSel').value;if(!f)return toast('先选一�
    <div class="kv"><span>区块文件 .mca</span><b>${r.regionCount} 个</b></div>
    <div class="kv"><span>数据包</span><b>${r.datapacks} 个</b></div></div>
    ${r.problems.length?'<div class="lv high" style="margin-top:var(--sp-2)">'+r.problems.map(p=>'<p>'+ico('close','ic er')+' '+esc(p)+'</p>').join('')+'</div>':''}
+   ${(r.warnings||[]).length?'<div class="note" style="border-color:var(--warn-line);background:var(--warn-soft);margin-top:var(--sp-2)">'+r.warnings.map(p=>'<p>'+esc(p)+'</p>').join('')+'</div>':''}
    ${r.layoutWarn?'<div class="note" style="border-color:var(--warn-line);background:var(--warn-soft);margin-top:var(--sp-2)">'+esc(r.layoutWarn)+'</div>':''}
    ${(r.restoreSteps||[]).length?'<p class="hint" style="margin-top:var(--sp-2)"><b>按这份清单恢复</b>（先关服、旧世界改名留底）：</p><pre>'+r.restoreSteps.map(esc).join('\n')+'</pre>':''}
    <p class="hint" style="margin-top:var(--sp-2)">恢复步骤：<code>${esc(r.restoreHint)}</code></p>`;
@@ -4438,7 +4439,7 @@ async function loadSec(){try{const r=await api('/api/security');
    ${c.patch?`<div class="row" style="margin-top:5px"><button class="b sm go" onclick="applyFix(${i})">${ico('wrench')} 一键设置：${esc(c.fix)}</button>${c.needRestart?'<span class="tag y">需要重启</span>':''}</div>`
     :c.opnames?`<div class="row" style="margin-top:5px">${c.opnames.map(n=>`<button class="b sm go" onclick="genPw('${jslit(n)}')">给 ${esc(n)} 生成密码</button>`).join(' ')}<span class="tag r">当前裸奔</span></div>`
     :(c.fix?`<p style="color:var(--mist2)">→ ${esc(c.fix)}</p>`:'')}</div>`).join('');
- $('crash').innerHTML=r.crashFiles.length?`<table class="srt"><tr><th>文件</th><th>时间</th><th></th></tr>${r.crashFiles.map((c,i)=>`<tr><td class="mono">${esc(c.file)}</td><td class="mono">${ago(c.mtime)}</td><td><button class="b sm" onclick="showCrash(${i})">${ico('eye')}</button> <button class="b sm" onclick="analyzeCrash(decodeURIComponent('${encodeURIComponent(c.file)}'))">分析</button> <button class="b sm" onclick="dl('${jslit(c.file)}','crash')">${ico('download')}</button></td></tr>`).join('')}</table><pre id="ctext" style="display:none"></pre>`:emptyBox('shield','没有崩溃报告','服务端一次都没崩过 —— 这是好事');
+ $('crash').innerHTML=r.crashFiles.length?`<table class="srt"><tr><th>文件</th><th>时间</th><th></th></tr>${r.crashFiles.map((c,i)=>`<tr><td class="mono">${esc(c.file)}</td><td class="mono">${ago(c.mtime)}</td><td><button class="b sm" onclick="showCrash(${i})">${ico('eye')}</button> <button class="b sm" onclick="analyzeCrash('${jslit(c.file)}')">分析</button> <button class="b sm" onclick="dl('${jslit(c.file)}','crash')">${ico('download')}</button></td></tr>`).join('')}</table><pre id="ctext" style="display:none"></pre>`:emptyBox('shield','没有崩溃报告','服务端一次都没崩过 —— 这是好事');
  if(r.crashFiles&&r.crashFiles.length)setTimeout(()=>analyzeCrash('',true),80);
  searchAudit();
  loadSecCfg();

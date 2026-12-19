@@ -4511,6 +4511,70 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       JSON.stringify(fd12.events.map(e => [e.kind, e.who, e.addr])));
   } catch (e) { ok('事件流与用量看板共用的登录正则也能识别 IPv6 嵌套方括号来源：Steve[/[2001:db8::1]:5555] 归为登录事件并带上地址，IPv4 行不受影响', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
 
+  // ---------- 2026-12-19 第十三轮审查：崩溃报告列表/读取、备份校验空玩家数据误报、崩溃分析按钮转义 ----------
+  {
+    const tmp13c = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-crash13-'));
+    try {
+      const vm13 = require('vm');
+      const dir13 = path.join(tmp13c, 'crash-reports'); fs.mkdirSync(dir13, { recursive: true });
+      const goodName13 = 'crash-2026-12-19_12.00.00-server.txt';
+      const lines13 = ['Description: boom-from-test']; for (let i = 0; i < 45; i++) lines13.push('L' + i);
+      fs.writeFileSync(path.join(dir13, goodName13), lines13.join('\n'));
+      fs.mkdirSync(path.join(dir13, 'crash-dir.txt'));
+      fs.writeFileSync(path.join(dir13, 'notes.txt'), 'Description: not-a-crash');
+      const cx13 = vm13.createContext({ fs, path, Buffer, SERVER_DIR: tmp13c });
+      vm13.runInContext((src.match(/^const CRASH_FILE_RE = .*$/m) || [''])[0] + '\n'
+        + grab5(src, 'readCrashHead') + '\n' + grab5(src, 'crashes') + '\n' + grab5(src, 'crashHead'), cx13);
+      const cl13 = cx13.crashes();
+      const ch13 = cx13.crashHead(goodName13);
+      const cLines13 = String(ch13).split(/\r?\n/);
+      ok('崩溃报告列表只认 crash-reports 里的普通崩溃文件：目录、说明文件和其他名字不混进列表；读取只取文件开头并按前 30 行展示，坏名字/缺失文件如实返回读不到',
+        cl13.length === 1 && cl13[0].file === goodName13 && cl13[0].desc === 'boom-from-test' &&
+          cLines13.length === 30 && cLines13[0] === 'Description: boom-from-test' && cLines13[1] === 'L0' &&
+          cx13.crashHead('crash-missing.txt') === '(读不到)' && cx13.crashHead('../x.txt') === '(读不到)' &&
+          /fs\.lstatSync\(p\)/.test(grab5(src, 'readCrashHead')) && /readCrashHead\(p, 4000/.test(grab5(src, 'crashes')),
+        JSON.stringify({ n: cl13.length, files: cl13.map(x => x.file), lines: cLines13.length }));
+    } catch (e) { ok('崩溃报告列表只认 crash-reports 里的普通崩溃文件：目录、说明文件和其他名字不混进列表；读取只取文件开头并按前 30 行展示，坏名字/缺失文件如实返回读不到', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp13c, { recursive: true, force: true }); } catch (e) {}
+  }
+  {
+    const tmp13v = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-verify13-'));
+    try {
+      const vm13 = require('vm');
+      const tarBin13 = process.platform === 'win32' ? ((process.env.SystemRoot || 'C:\\Windows') + '\\System32\\tar.exe') : 'tar';
+      const bk13 = path.join(tmp13v, 'backups'), src13 = path.join(tmp13v, 'src');
+      fs.mkdirSync(bk13, { recursive: true });
+      fs.mkdirSync(path.join(src13, 'world', 'region'), { recursive: true });
+      fs.writeFileSync(path.join(src13, 'world', 'level.dat'), 'level');
+      fs.writeFileSync(path.join(src13, 'world', 'region', 'r.0.0.mca'), Buffer.alloc(4096, 1));
+      const tb13 = 'world-20261219-120000.tar.gz';
+      cp.execFileSync(tarBin13, ['-czf', path.join(bk13, tb13), '-C', src13, 'world'], { stdio: 'ignore' });
+      const cx13v = vm13.createContext({
+        fs, path, BACKUP_DIR: bk13, SERVER_DIR: path.join(tmp13v, 'srv'), TAR_EXE: tarBin13,
+        json: (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return d; } },
+        execFileP: (bin, args, opt) => new Promise(resolve => {
+          cp.execFile(bin, args, opt || {}, (err, out) => resolve({ err: err || null, out: out || '' }));
+        })
+      });
+      const vbSrc13 = grab5(src, 'verifyBackup');
+      vm13.runInContext(/^\s*async\s/.test(vbSrc13) ? vbSrc13 : 'async ' + vbSrc13, cx13v);
+      const vb13 = await cx13v.verifyBackup(tb13);
+      ok('全新/没人进过的服务器备份不再因为缺玩家 .dat 被误判为坏包：level.dat 与区块都在时 ok:true，只在 warnings 里提醒玩家数据为空',
+        !!vb13 && vb13.ok === true && vb13.datCount === 0 && vb13.problems.length === 0 &&
+          Array.isArray(vb13.warnings) && vb13.warnings.some(w => /\.dat/.test(String(w))) &&
+          /warnings/.test(src.slice(src.indexOf('function verifyBackup'), src.indexOf('function verifyBackup') + 6000)) &&
+          /\(r\.warnings\|\|\[\]\)\.length/.test(page.text),
+        JSON.stringify({ ok: vb13 && vb13.ok, dat: vb13 && vb13.datCount, problems: vb13 && vb13.problems, warnings: vb13 && vb13.warnings }));
+    } catch (e) { ok('全新/没人进过的服务器备份不再因为缺玩家 .dat 被误判为坏包：level.dat 与区块都在时 ok:true，只在 warnings 里提醒玩家数据为空', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp13v, { recursive: true, force: true }); } catch (e) {}
+  }
+  try {
+    ok('崩溃报告「分析」按钮改用 jslit 拼文件名，不再把 encodeURIComponent 塞进单引号 JS 串（带撇号/特殊字符的文件名不会截断 onclick）',
+      page.text.includes("analyzeCrash('${jslit(c.file)}')") &&
+        !page.text.includes("analyzeCrash(decodeURIComponent('${encodeURIComponent(c.file)}'))"),
+      '检查崩溃列表分析按钮的内联参数转义');
+  } catch (e) { ok('崩溃报告「分析」按钮改用 jslit 拼文件名，不再把 encodeURIComponent 塞进单引号 JS 串（带撇号/特殊字符的文件名不会截断 onclick）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&
