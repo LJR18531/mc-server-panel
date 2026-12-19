@@ -1931,8 +1931,10 @@ function savePanelCfgFile(set, del) {
     try { f = JSON.parse(raw.replace(/^\uFEFF/, '')) || {}; }
     catch (e) { throw new Error('panel.config.json 不是合法 JSON，拒绝覆盖（先修好它再保存）：' + e.message); }
   }
+  const delSet = new Set(del);
   for (const k of del) delete f[k];
-  for (const k of Object.keys(set)) f[k] = set[k];
+  // 同一个键既在 set 又在 del 时按"删掉"算：以前两轮循环各写各的，删完又被空串写回去，回读校验必炸。
+  for (const k of Object.keys(set)) if (!delSet.has(k)) f[k] = set[k];
   const body = JSON.stringify(f, null, 2) + '\n';
   const tmp = CONFIG_F + '.tmp';
   fs.writeFileSync(tmp, body);
@@ -1941,7 +1943,7 @@ function savePanelCfgFile(set, del) {
   const back = json(CONFIG_F, null);
   if (!back || typeof back !== 'object') throw new Error('写完了但读不回来：panel.config.json 现在不是合法 JSON');
   const norm = x => (Array.isArray(x) ? x : String(x || '').split(/[;,]/)).map(s => String(s).trim()).filter(Boolean).join(';');
-  for (const k of Object.keys(set)) if (norm(back[k]) !== norm(set[k])) throw new Error('回读对不上：' + k);
+  for (const k of Object.keys(set)) if (!delSet.has(k) && norm(back[k]) !== norm(set[k])) throw new Error('回读对不上：' + k);
   for (const k of del) if (back[k] !== undefined) throw new Error('回读里还留着已删的键：' + k);
   return back;
 }
@@ -3834,7 +3836,12 @@ function snapshotRefs() {
   for (const r of snapshotRepos()) all = all.concat(r.refs);
   return all;
 }
-function snapshots() { return snapshotRefs().map(r => r.split('/').pop()); }
+function snapshots() {
+  // 多世界时 snapshotRefs() 是按仓库顺序拼接的，跨世界并不有序；不排序的话
+  // "最近快照"/lastSnapshot 只会拿到最后一个世界的最后一条，而不是全局最新。
+  // 快照名固定是 YYYY-MM-DD_HH-MM-SS（SNAP_RE 已卡死），字典序即时间序。
+  return snapshotRefs().map(r => r.split('/').pop()).sort();
+}
 // FastBack 的 `backup prune` 经 RCON 执行是哑的（一条输出都没有，也不会真的删），
 // 所以保留上限由面板直接对着 git ref 来做，再用 git lfs prune 回收真正的磁盘。
 function gitBin() {
@@ -6832,7 +6839,7 @@ function securityChecks() {
       add('info', '真实 IP 转发已启用', ri.method + '：' + ri.reason, '', null, false);
   } catch (e) {}
   if (p['online-mode'] === 'true')
-    add('info', '正版验证是开的', '破解版客户端进不来。', '去「设置」页把 online-mode 改成 false（要重启）', null, true);
+    add('info', '正版验证是开的', '破解版客户端进不来。', '不用改：保持开启最安全；只有明确要开离线服时才需要关掉', null, false);
   else
     add('mid', '正版验证已关闭（破解可进）', '身份完全靠名字，登录密码是唯一防线。', '确认每个 op 名都已注册密码', null, false);
   if (p['enforce-secure-profile'] === 'true')
@@ -6857,7 +6864,7 @@ function securityChecks() {
   if (sn.length > 6)
     add('mid', 'FastBack 快照 ' + sn.length + ' 份，超过 6', '保留策略没生效，磁盘会一直涨。', '去「备份」页点清理旧快照', null, false);
   const df = diskFreeGB(DISK_ROOT);
-  if (df >= 0 && df < 10) add('high', 'D 盘只剩 ' + df + ' GB', '世界和备份都写 D 盘，写满会直接损坏存档。', '清理 backups\\ 或换盘', null, false);
+  if (df >= 0 && df < 10) add('high', '服务端所在盘只剩 ' + df + ' GB', '世界和备份都写在服务端目录所在的盘（' + DISK_ROOT + '），写满会直接损坏存档。', '清理备份目录或换盘', null, false);
   // BlockHistory 的 SQLite 是唯一一个"只涨不缩"的文件：mod 自己没有任何清库指令，出厂 removeOlderThanDays=0 就是永不清理。
   // 所以既要报当前体积，也要报配置本身 —— 服务器停机时 mod 有可能把这个 toml 写回默认值，只改一次不保证长期有效。
   {
@@ -6871,7 +6878,9 @@ function securityChecks() {
     if (bhMB > 200)
       add('high', 'BlockHistory 记录库已涨到 ' + bhMB + ' MB',
         'server\\mods\\blockhistory\\ 下面这个 SQLite 会跟着玩家拆方块的数量一直涨，mod 自己没有清库指令。'
-        + (days ? '保留天数现在是 ' + days + ' 天，下次启动它会按这个值裁。' : '配置文件里也没找到 removeOlderThanDays。'),
+        + (days === null ? '配置文件里也没找到 removeOlderThanDays。'
+          : days === 0 ? '保留天数现在是 0（=永不清理），下次启动也不会裁。'
+          : '保留天数现在是 ' + days + ' 天，下次启动它会按这个值裁。'),
         '去「配置文件」页编辑 config/blockhistory-synced.toml', null, false);
     else if (days === 0 || days === null)
       add('mid', 'BlockHistory 的记录永不清理（removeOlderThanDays=' + (days === null ? '缺省' : days) + '）',
@@ -9726,7 +9735,9 @@ WantedBy=multi-user.target
       const p = path.join(SERVER_DIR, 'usercache.json');
       const all = json(p, []);
       const inSave = new Set(savePlayerUUIDs());
-      const on = (await onlineNames()).map(s => s.toLowerCase());
+      // offlineUUID 对名字大小写敏感（OfflinePlayer:Steve ≠ OfflinePlayer:steve），
+      // 以前先 toLowerCase 再算 UUID，在线且还没写 playerdata 的大写名玩家会被判成"可删"。
+      const on = await onlineNames();
       const keep = all.filter(x => {
         const uu = String(x.uuid).toLowerCase();
         return inSave.has(uu) || on.some(n => offlineUUID(n) === uu);
@@ -10102,7 +10113,8 @@ WantedBy=multi-user.target
             good.push(path.resolve(r.ok));
           }
           if (rejected) continue;
-          if (!parts.length) { del.push(k); out[k] = ''; }
+          // 清空 = 删掉这个键，不要再往 out 里放空串：同键同时进 set/del 会让回读校验报"已删的键还在"（必 500）。
+          if (!parts.length) del.push(k);
           else out[k] = good.length === 1 ? good[0] : good;
           continue;
         }

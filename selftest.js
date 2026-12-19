@@ -3634,6 +3634,89 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
   ok('无人值守部署可以从文件读初始密码（不落到进程命令行里）',
     /MC_PANEL_PASSWORD_FILE/.test(src) && /writeAuth\(ENV_PW, 'env'\)/.test(src),
     'MC_PANEL_PASSWORD_FILE > MC_PANEL_PASSWORD');
+  // ---------- 2026-12-19 第四轮审查：目录清空 500 / usercache 大小写 / 多世界快照排序 / 体检文案 / 短写 ----------
+  try {
+    const vm4S = require('vm');
+    const grab4 = (text, name) => {
+      const i = text.indexOf('function ' + name + '('); if (i < 0) throw new Error('找不到 ' + name);
+      let d = 0, j = text.indexOf('{', i); for (let k = j; k < text.length; k++) { if (text[k] === '{') d++; else if (text[k] === '}') { d--; if (!d) return text.slice(i, k + 1); } }
+      throw new Error(name + ' 没闭合');
+    };
+    const tf4 = path.join(os.tmpdir(), 'mcpanel-selftest-cfg4-' + process.pid + '.json');
+    const srv4 = path.join(os.tmpdir(), 'mc-selftest-server4');
+    const pack4 = path.join(srv4, 'pack', 'mods');
+    fs.writeFileSync(tf4, JSON.stringify({ serverDir: srv4, clientPackDirs: [pack4], keepMe: 1 }, null, 2));
+    const cx4 = {
+      CONFIG_F: tf4, fs, lockFile() {},
+      json: (f, def) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return def; } },
+    };
+    vm4S.runInContext(grab4(src, 'savePanelCfgFile'), vm4S.createContext(cx4));
+    let saved4 = null, err4 = '';
+    try { saved4 = cx4.savePanelCfgFile({ clientPackDirs: '' }, ['clientPackDirs']); } catch (e) { err4 = e.message; }
+    let raw4 = {};
+    try { raw4 = JSON.parse(fs.readFileSync(tf4, 'utf8')); } catch (e) {}
+    try { fs.unlinkSync(tf4); } catch (e) {}
+    const pathsSrc4 = src.slice(src.indexOf("u.pathname === '/api/paths'"), src.indexOf("u.pathname === '/api/browse'"));
+    ok('/api/paths 清空多目录键不再 500（同键 set+del 以删除为准，回读校验通过且键真的删掉）',
+      !err4 && !!saved4 && raw4.clientPackDirs === undefined && raw4.keepMe === 1 && raw4.serverDir === srv4 &&
+        !/out\[k\] = ''/.test(pathsSrc4),
+      err4 || ('raw=' + JSON.stringify(raw4)));
+  } catch (e) { ok('/api/paths 清空多目录键不再 500（同键 set+del 以删除为准，回读校验通过且键真的删掉）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  {
+    const uc4 = src.slice(src.indexOf("u.pathname === '/api/usercache/clean'"), src.indexOf("u.pathname === '/api/watchdog'"));
+    ok('/api/usercache/clean 判在线玩家时不再把名字先转小写（offlineUUID 对大小写敏感，大写名在线玩家会被误判可删）',
+      /const on = await onlineNames\(\);\s*const keep = all\.filter/.test(uc4) &&
+        !/onlineNames\(\)\)\.map/.test(uc4) &&
+        /on\.some\(n => offlineUUID\(n\) === uu\)/.test(uc4),
+      '离线 UUID 是 md5("OfflinePlayer:"+name)，Steve 与 steve 是两个不同 UUID');
+  }
+  try {
+    const vm4S = require('vm');
+    const grab4 = (text, name) => {
+      const i = text.indexOf('function ' + name + '('); if (i < 0) throw new Error('找不到 ' + name);
+      let d = 0, j = text.indexOf('{', i); for (let k = j; k < text.length; k++) { if (text[k] === '{') d++; else if (text[k] === '}') { d--; if (!d) return text.slice(i, k + 1); } }
+      throw new Error(name + ' 没闭合');
+    };
+    const cxSn = { snapshotRefs: () => ['refs/heads/2026-12-19_08-00-00', 'refs/heads/2026-12-19_10-30-00', 'refs/heads/2026-12-19_09-15-00'] };
+    vm4S.runInContext(grab4(src, 'snapshots'), vm4S.createContext(cxSn));
+    const outSn = cxSn.snapshots();
+    ok('多世界 FastBack 快照列表按时间全局升序（lastSnapshot / 最近快照取到的是全局最新而不是最后一个世界的最后一条）',
+      outSn[0] === '2026-12-19_08-00-00' && outSn[1] === '2026-12-19_09-15-00' && outSn[2] === '2026-12-19_10-30-00',
+      JSON.stringify(outSn));
+  } catch (e) { ok('多世界 FastBack 快照列表按时间全局升序（lastSnapshot / 最近快照取到的是全局最新而不是最后一个世界的最后一条）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  ok('安全体检 BlockHistory 提示不再把 removeOlderThanDays=0（永不清理）说成「配置文件里没找到」',
+    /days === null \? '配置文件里也没找到 removeOlderThanDays。'/.test(src) &&
+      /days === 0 \? '保留天数现在是 0（=永不清理）/.test(src) &&
+      !/\(days \? '保留天数现在是 /.test(src),
+    'days=0 是出厂默认值（永不清理），不是缺配置');
+  {
+    const omAt = src.indexOf("add('info', '正版验证是开的'");
+    const omLine = omAt < 0 ? '' : src.slice(omAt, src.indexOf('\n', omAt));
+    ok('安全体检「正版验证是开的」不再建议关闭 online-mode（正常状态的建议文案以前贴反了）',
+      omAt > 0 && omLine.includes('不用改') && !omLine.includes('改成 false'),
+      omLine.slice(0, 140));
+  }
+  ok('磁盘余量告警不再写死 D 盘（按实际服务端所在盘和面板备份目录提示）',
+    !src.includes("'D 盘只剩 '") && src.includes("世界和备份都写在服务端目录所在的盘（' + DISK_ROOT + '）"),
+    '开源版本可能装在 C:/Linux/任意盘，DISK_ROOT 才是真实采样盘');
+  try {
+    const vm4S = require('vm');
+    const grab4 = (text, name) => {
+      const i = text.indexOf('function ' + name + '('); if (i < 0) throw new Error('找不到 ' + name);
+      let d = 0, j = text.indexOf('{', i); for (let k = j; k < text.length; k++) { if (text[k] === '{') d++; else if (text[k] === '}') { d--; if (!d) return text.slice(i, k + 1); } }
+      throw new Error(name + ' 没闭合');
+    };
+    const pqSrc4 = fs.readFileSync(path.join(__dirname, 'pq-crypto.js'), 'utf8');
+    const chunks4 = [];
+    const cxPq4 = { fs: { writeSync: (fd, buf, off, len) => { const n = Math.min(3, len); chunks4.push(Buffer.from(buf.subarray(off, off + n))); return n; } } };
+    vm4S.runInContext(grab4(pqSrc4, 'writeAllSync'), vm4S.createContext(cxPq4));
+    cxPq4.writeAllSync(9, Buffer.from('abcdefghij'));
+    const got4 = Buffer.concat(chunks4).toString('utf8');
+    ok('pq-crypto 加密/解密落盘用 writeAllSync 循环处理短写（fs.writeSync 对普通文件也可能只写一部分）',
+      got4 === 'abcdefghij' && chunks4.length === 4 && !/fs\.writeSync\(out,/.test(pqSrc4) &&
+        (pqSrc4.match(/writeAllSync\(out, /g) || []).length >= 6,
+      'got=' + got4 + ' calls=' + chunks4.length);
+  } catch (e) { ok('pq-crypto 加密/解密落盘用 writeAllSync 循环处理短写（fs.writeSync 对普通文件也可能只写一部分）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
 
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',

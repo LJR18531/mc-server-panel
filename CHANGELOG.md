@@ -51,6 +51,16 @@
 - 在线页批量操作（踢出/传送/改模式）成功时 toast 文案写成了 `(r.warn||'有回文不齐') ? ...`，括号恒为真，成功也显示「做了，但」（后面什么都没有）；现在无 warn 时正常显示「已<操作> N 人」。
 - 自检新增 5 条断言（EHLO 续行含 STARTTLS、升级带 servername、panelWatched 声明顺序、非 Windows 内存与在线采样、批量成功回执文案），共 589 项。
 
+### 第四轮审查修复（2026-12-19）
+- `/api/paths` 清空「多个目录」类配置（`clientPackDirs` / `extraWorldDirs` / `skipWorldDirs`）时必回 500：清空分支同时把键放进 `set` 和 `del`，`savePanelCfgFile` 先删键又把空串写回去，回读校验报「回读里还留着已删的键」。现在同键以删除为准，键真正从 `panel.config.json` 删掉，回读通过。
+- `/api/usercache/clean` 先把在线玩家名 `toLowerCase()` 再算 `offlineUUID`：离线 UUID 是 `md5("OfflinePlayer:"+name)`，对大小写敏感，在线还没写 playerdata 的 `Steve` 会被判成「可删」并进清理预览。现在保留原始大小写计算。
+- 多世界 FastBack 快照列表按仓库顺序拼接、没做全局排序：`/api/status` 的 `lastSnapshot` 和备份页「最近快照」只看最后一个世界的最后一条，不是全局最新。现在 `snapshots()` 按快照名（时间戳）全局升序返回。
+- 安全体检 BlockHistory 在 `removeOlderThanDays=0`（出厂默认＝永不清理）时，因为 `0` 是 falsy，提示成「配置文件里也没找到 removeOlderThanDays」。现在区分缺项与 0。
+- 安全体检「正版验证是开的」是正常状态，建议文案却从离线分支复制错、叫人去关掉 `online-mode`。现在改为「不用改，保持开启最安全」。
+- 磁盘余量不足的告警把盘符写死成「D 盘」、建议清理 `backups\`，服务端装在别的盘或 Linux 上时说的是假的。现在按实际 `DISK_ROOT` 和 `BACKUP_DIR` 提示。
+- `pq-crypto.js` 的 `sealFile` / `openFile` 直接用一次 `fs.writeSync` 写每块数据：`writeSync` 对普通文件也可能短写，留下截断的密文/明文。现在统一走 `writeAllSync` 循环写完。
+- 自检新增 7 条断言（路径清空、usercache 大小写、多世界快照排序、BlockHistory 文案、正版验证文案、磁盘告警盘符、pq 短写），共 596 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。

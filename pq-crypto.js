@@ -195,6 +195,17 @@ function sha256File(file) {
   });
 }
 
+// fs.writeSync 对普通文件也可能只写一部分（返回 bytesWritten < buf.length，例如被信号打断或空间紧张）；
+// 不循环写完就会静默产出截断的密文/明文，GCM 校验或大小校验时才炸。
+function writeAllSync(fd, buf) {
+  let off = 0;
+  while (off < buf.length) {
+    const n = fs.writeSync(fd, buf, off, buf.length - off);
+    if (!(n > 0)) throw new Error('写文件失败：writeSync 返回 ' + n);
+    off += n;
+  }
+}
+
 // Streaming file envelope: "PQENC1\n<base64url JSON header>\n<ciphertext><16-byte tag>"
 async function sealFile(src, dest, publicPem) {
   const caps = capabilities();
@@ -216,15 +227,15 @@ async function sealFile(src, dest, publicPem) {
   try {
     const out = fs.openSync(tmp, 'wx');
     try {
-      fs.writeSync(out, line);
+      writeAllSync(out, line);
       const rs = fs.createReadStream(src, { highWaterMark: 1024 * 1024 });
       for await (const chunk of rs) {
         const d = cipher.update(chunk);
-        if (d.length) fs.writeSync(out, d);
+        if (d.length) writeAllSync(out, d);
       }
       const fin = cipher.final();
-      if (fin.length) fs.writeSync(out, fin);
-      fs.writeSync(out, cipher.getAuthTag());
+      if (fin.length) writeAllSync(out, fin);
+      writeAllSync(out, cipher.getAuthTag());
     } finally { fs.closeSync(out); }
     fs.renameSync(tmp, dest);
     return { header, bytes: fs.statSync(dest).size };
@@ -276,11 +287,11 @@ async function openFile(src, dest, privateKey) {
         const rs = fs.createReadStream(src, { start: meta.bodyStart, end: tagAt - 1, highWaterMark: 1024 * 1024 });
         for await (const chunk of rs) {
           const d = decipher.update(chunk);
-          if (d.length) fs.writeSync(out, d);
+          if (d.length) writeAllSync(out, d);
         }
       }
       const fin = decipher.final();
-      if (fin.length) fs.writeSync(out, fin);
+      if (fin.length) writeAllSync(out, fin);
     } finally { fs.closeSync(out); }
     if (Number(h.size) >= 0 && fs.statSync(tmp).size !== Number(h.size)) throw new Error('解密后大小和文件头不一致');
     fs.renameSync(tmp, dest);
