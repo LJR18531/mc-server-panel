@@ -1955,6 +1955,7 @@ function reapplyPaths() {
   for (const k of Object.keys(deployHist)) delete deployHist[k];
   for (const k of Object.keys(deployHold)) delete deployHold[k];
   dollNames.clear();
+  listenCache = { at: 0, val: {} };          // 监听地址是按上一台服的端口查的，切服后必须重新探测
   return { serverDir: SERVER_DIR, kind: KIND.kind, label: KIND.label, rcon: KIND.rcon,
     backupDir: BACKUP_DIR, packs: CLIENT_PACK_MODS.length, worlds: allWorldDirs(true).length,
     found: !!SERVER_DIR && hasWorld(SERVER_DIR) };
@@ -2113,9 +2114,17 @@ function scanServerDirs(force) {
 function readServerReg() {
   const j = json(SERVERS_F, { list: [] });
   const list = Array.isArray(j && j.list) ? j.list : [];
-  return { active: String((j && j.active) || ''), list: list.filter(x => x && x.dir).map(x => ({ name: String(x.name || path.basename(x.dir)), dir: path.resolve(x.dir), at: x.at || 0,
-    // 每台服自己的版本覆盖：换服时不能把上一台的 26.3 带过去。
-    mc: String(x.mc || '').trim() })) };
+  const out = [];
+  for (const x of list) {
+    // 手改坏的 servers.json 里 dir 可能是数字/对象：直接 path.resolve 会抛 TypeError，连带整个 /api/servers 500。
+    if (!x || typeof x !== 'object' || typeof x.dir !== 'string' || !x.dir.trim()) continue;
+    let dir;
+    try { dir = path.resolve(x.dir); } catch (e) { continue; }
+    out.push({ name: String(x.name || path.basename(dir)), dir, at: x.at || 0,
+      // 每台服自己的版本覆盖：换服时不能把上一台的 26.3 带过去。
+      mc: String(x.mc || '').trim() });
+  }
+  return { active: String((j && j.active) || ''), list: out };
 }
 function writeServerReg(r) {
   try { return writeJsonSafe(SERVERS_F, { active: r.active || '', list: r.list || [], at: Date.now() }); } catch (e) { return false; }
@@ -3714,12 +3723,14 @@ function itemMeta() {
 
 function scanVisits(daysBack) {
   const scan = logScan(daysBack), files = scan.files;
-  const byName = {};
+  // 玩家名来自日志，可以是 __proto__ / constructor 这类内置属性名：普通对象下标读写会把它们当原型链，
+  // 导致访客记录被算到 Object.prototype 上（甚至污染全局）。这里统一用无原型表。
+  const byName = Object.create(null);
   let lines = 0, suspicious = [], rejected = [];
   // 在线时长的算法：logged in 开一个会话，lost connection / left the game 收一个会话。
   // 崩溃或直接 kill 进程不会有断开行，所以看到"启动完成"标记时，把还挂着的老会话在启动时刻强制收尾 ——
   // 不然时长会一路加到"现在"，一个人能算出几十天。
-  const open = {}; let bootAt = 0;
+  const open = Object.create(null); let bootAt = 0;
   const dayKey = ms => { const d = new Date(ms); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
   // 跨天的会话要按本地 0 点切开归到各自那天，整段算到开始那天的话"通宵"会让前一天虚高、后一天为 0
   const spanDays = (e, from, to) => {
@@ -3740,6 +3751,13 @@ function scanVisits(daysBack) {
   };
   const BADCONN = /(?:Failed login|Bad login|failed to verify|refusing|Rejected|disconnect.*reason|Encountered an issue when handling|unexpected packet)/i;
   const ops = json(path.join(SERVER_DIR, 'ops.json'), []).map(o => String(o.name).toLowerCase());
+  // 日志里的来源地址形如 /127.0.0.1:1234 或 /[::1]:1234：以前统一 split(':')[0]，IPv6 会被截成 "["。
+  const addrIp = raw => {
+    let s = String(raw || '').replace(/^\/+/, '').replace(/\/+$/, '');
+    if (s.startsWith('[')) { const k = s.indexOf(']'); return k > 1 ? s.slice(1, k) : s; }
+    const c = s.indexOf(':');
+    return c > 0 && s.indexOf(':', c + 1) < 0 ? s.slice(0, c) : s;
+  };
   // 吃共享索引里解析好的行：`e.msg` 是去掉时间头之后的正文，`e.at` 已经是毫秒时间戳
   const feed = (es) => {
     for (const e of es) {
@@ -3750,16 +3768,17 @@ function scanVisits(daysBack) {
         for (const k of Object.keys(open)) closeSess(k, t);
         continue;
       }
-      let m = line.match(/^([A-Za-z0-9_]{2,16})\[([^\]]*)\] logged in with entity id (\d+)/);
+      let m = line.match(/^([A-Za-z0-9_]{2,16})\[((?:[^\[\]]|\[[^\[\]]*\])*)\] logged in with entity id (\d+)/);
       if (m) {
         const name = m[1], addr = m[2];
         const local = addr === 'local';
-        const ip = local ? '' : addr.replace(/\/+$/, '').split(':')[0].replace(/^\//, '');
-        const rec = byName[name.toLowerCase()] || (byName[name.toLowerCase()] = { name, joins: 0, leaves: 0, local: 0, remote: 0, ips: {}, first: t, last: t, lastReason: '', onlineSec: 0, closedSec: 0, sessions: 0, byDay: {} });
+        const ip = local ? '' : addrIp(addr);
+        const lk = name.toLowerCase();
+        const rec = byName[lk] || (byName[lk] = { name, joins: 0, leaves: 0, local: 0, remote: 0, ips: Object.create(null), first: t, last: t, lastReason: '', onlineSec: 0, closedSec: 0, sessions: 0, byDay: {} });
         rec.joins++; rec[local ? 'local' : 'remote']++; if (ip) rec.ips[ip] = (rec.ips[ip] || 0) + 1;
         rec.first = Math.min(rec.first || t, t); rec.last = Math.max(rec.last, t);
-        open[name.toLowerCase()] = t;
-        if (!local && ops.includes(name.toLowerCase()))
+        open[lk] = t;
+        if (!local && ops.indexOf(lk) >= 0)
           // 穿透下所有人都是 127.0.0.1，"本机/远程"分不出来 —— 这条警报的含义是"管理员名字有人进服"，
           // 是不是你本人只能你自己判断，所以措辞不能写成"冒用"。
           suspicious.push({ at: t, name, addr, why: '管理员名字经穿透通道进入（穿透下所有人都显示 127.0.0.1；不是你本人就是有人在用这个名字）' });
@@ -5099,6 +5118,31 @@ function installedIndex() {
   return map;
 }
 function modStageDir() { ensureDir(MOD_STAGING); return MOD_STAGING; }
+const MOD_STAGE_ID_RE = /^[a-f0-9]{16}$/;
+const MOD_STAGE_FILE_RE = /^[a-f0-9]{16}\.(?:jar|zip|mrpack)$/;
+// 暂存元数据在盘上是可以被手工改的：j.file 若拼成 ../xxx 或绝对路径，清理/安装/删除就会动到暂存目录外的文件。
+// 这里统一把"这个 id 对应的暂存二进制"锁死在 panel/mod-staging/<id>.<jar|zip|mrpack> 这一个形状里。
+function modStageFileOf(id, file) {
+  if (!MOD_STAGE_ID_RE.test(String(id || ''))) return '';
+  const f = String(file || '');
+  if (!MOD_STAGE_FILE_RE.test(f) || f.slice(0, 16) !== id) return '';
+  const base = path.resolve(MOD_STAGING);
+  const abs = path.resolve(base, f);
+  return path.dirname(abs) === base ? abs : '';
+}
+function stageRecordOk(j, id) {
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return false;
+  if (typeof id !== 'string' || !MOD_STAGE_ID_RE.test(id) || j.id !== id) return false;
+  if (!modStageFileOf(id, j.file)) return false;
+  if (!j.meta || typeof j.meta !== 'object' || Array.isArray(j.meta)) return false;
+  if (typeof j.name !== 'string' || !j.name || j.name.length > 255 || path.basename(j.name) !== j.name || /[\\/\0]/.test(j.name)) return false;
+  return true;
+}
+function stageForeignServer(j) {
+  if (!j || !j.serverDir) return false;
+  if (typeof j.serverDir !== 'string') return true;
+  try { return path.resolve(j.serverDir) !== path.resolve(SERVER_DIR); } catch (e) { return true; }
+}
 function cleanModStaging() {
   let list = [];
   try { list = fs.readdirSync(MOD_STAGING); } catch (e) { return 0; }
@@ -5107,9 +5151,15 @@ function cleanModStaging() {
     const p = path.join(MOD_STAGING, f);
     if (f.endsWith('.json')) {
       const j = json(p, null);
+      const bin = j && stageRecordOk(j, typeof j.id === 'string' ? j.id : '') ? modStageFileOf(j.id, j.file) : '';
       let keep = false;
-      try { keep = j && j.at && Date.now() - j.at < MOD_STAGE_TTL && fs.existsSync(path.join(MOD_STAGING, String(j.file || ''))); } catch (e) {}
-      if (!keep) { try { fs.unlinkSync(p); if (j && j.file) fs.unlinkSync(path.join(MOD_STAGING, j.file)); } catch (e) {} n++; }
+      try { keep = !!(j && j.at && Date.now() - j.at < MOD_STAGE_TTL && bin && fs.existsSync(bin)); } catch (e) {}
+      if (!keep) {
+        try { fs.unlinkSync(p); } catch (e) {}
+        // 只删经过形状校验、确实落在暂存区内的那个文件；元数据被改坏时绝不能顺着 j.file 删到外面去。
+        if (bin) { try { fs.unlinkSync(bin); } catch (e) {} }
+        n++;
+      }
     } else if (!list.includes(f.replace(/\.[^.]+$/, '.json'))) {
       // 没有元数据记录的半截文件（上传中途面板被杀）：超过一天就清掉
       try { if (Date.now() - fs.statSync(p).mtimeMs > MOD_STAGE_TTL) { fs.unlinkSync(p); n++; } } catch (e) {}
@@ -5123,8 +5173,11 @@ function stagedList() {
   const out = [];
   for (const f of list) {
     const j = json(path.join(MOD_STAGING, f), null);
-    if (!j || !j.id || !j.file || !j.meta || !j.name) continue;
-    if (!fs.existsSync(path.join(MOD_STAGING, j.file))) continue;
+    const id = j && typeof j.id === 'string' ? j.id : '';
+    if (!stageRecordOk(j, id) || f !== id + '.json') continue;
+    const file = modStageFileOf(id, j.file);
+    if (!file) continue;
+    try { if (!fs.statSync(file).isFile()) continue; } catch (e) { continue; }
     out.push(Object.assign({}, j, { at: j.at || 0 }));
   }
   return out.sort((a, b) => b.at - a.at);
@@ -5133,22 +5186,23 @@ function stageView(j, runtime) {
   const rt = runtime || serverRuntime();
   const installed = installedIndex();
   const findings = modFindings(j.meta, j.target, { runtime: rt, installed, fileName: j.name });
-  const foreign = !!(j.serverDir && path.resolve(j.serverDir) !== path.resolve(SERVER_DIR));
+  const foreign = stageForeignServer(j);
   if (foreign) findings.unshift({ level: 'bad', code: 'stage-server',
-    text: '这个暂存包是为另一台服务端准备的（' + j.serverDir + '），和当前目录不是同一个；切回那台服安装，或重新按当前版本取回。' });
+    text: '这个暂存包是为另一台服务端准备的（' + String(j.serverDir) + '），和当前目录不是同一个；切回那台服安装，或重新按当前版本取回。' });
   return {
     id: j.id, at: j.at, name: j.name, target: j.target, size: j.size, sha1: j.sha1, source: j.source || '上传',
-    serverDir: j.serverDir || '', serverMismatch: foreign, stageRuntime: j.stageRuntime || null,
+    serverDir: typeof j.serverDir === 'string' ? j.serverDir : '', serverMismatch: foreign, stageRuntime: j.stageRuntime || null,
     meta: j.meta, findings
   };
 }
 function readStage(id) {
-  if (!/^[a-f0-9]{16}$/.test(String(id || ''))) return null;
+  if (!MOD_STAGE_ID_RE.test(String(id || ''))) return null;
   const p = path.join(MOD_STAGING, id + '.json');
   const j = json(p, null);
-  if (!j || j.id !== id) return null;
-  const file = path.join(MOD_STAGING, String(j.file || ''));
-  if (!fs.existsSync(file)) return null;
+  if (!stageRecordOk(j, id)) return null;
+  const file = modStageFileOf(id, j.file);
+  if (!file) return null;
+  try { if (!fs.statSync(file).isFile()) return null; } catch (e) { return null; }
   return Object.assign({}, j, { path: file });
 }
 function clearModCaches() {
@@ -5213,9 +5267,13 @@ function modHistoryView(e) {
     return { file: String(r && r.file || ''), backup: rel, exists, bytes };
   });
   let current = '';
+  const curFile = String(e && e.file || '');
+  // 和 modRollbackPlan 用同一套文件名校验：坏记录里的 ../xxx 不能拿来探测 SERVER_DIR 外的文件、更不能因此标成可回滚。
   try {
-    for (const sub of [dir, dir + '_disabled']) {
-      if (fs.existsSync(path.join(SERVER_DIR, sub, String(e && e.file || '')))) { current = String(e.file); break; }
+    if (['mods', 'plugins'].includes(dir) && curFile && safeFileName(curFile) === curFile && path.basename(curFile) === curFile) {
+      for (const sub of [dir, dir + '_disabled']) {
+        if (fs.existsSync(path.join(SERVER_DIR, sub, curFile))) { current = curFile; break; }
+      }
     }
   } catch (x) {}
   return {
@@ -6219,34 +6277,63 @@ function auditTail(n) {
 
 // ---- 世界出生点：26.3 没有 /worldspawn 指令，只能从 level.dat 读 ----
 function readNBT(file) {
+  const NBT_MAX_FILE = 64 * 1024 * 1024, NBT_MAX_COUNT = 2000000, NBT_MAX_DEPTH = 512;
+  let st0;
+  try { st0 = fs.statSync(file); } catch (e) { throw e; }
+  if (!st0.isFile()) throw new Error('NBT 不是普通文件');
+  if (st0.size > NBT_MAX_FILE) throw new Error('NBT 文件过大（上限 64 MB）');
   let buf = fs.readFileSync(file);
-  if (buf[0] === 0x1f && buf[1] === 0x8b) buf = zlib.gunzipSync(buf);
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    try { buf = zlib.gunzipSync(buf, { maxOutputLength: NBT_MAX_FILE }); }
+    catch (e) { throw new Error('NBT gzip 解压失败或解压后过大'); }
+  }
   let p = 0;
-  const rb = () => buf[p++];
-  const u16 = () => { const v = buf.readUInt16BE(p); p += 2; return v; };
-  const i32 = () => { const v = buf.readInt32BE(p); p += 4; return v; };
-  const i64 = () => { const v = Number(buf.readBigInt64BE(p)); p += 8; return v; };
-  const nm = () => { const n = u16(); const s = buf.toString('utf8', p, p + n); p += n; return s; };
-  const body = t => {
-    // 计数一律设上限：文件被截断/损坏时，一个假的巨大 n 会让这里死循环或撑爆内存，
-    // 面板是单进程，卡住就等于整个面板没响应。
-    const cnt = n => { if (!Number.isInteger(n) || n < 0 || n > 2000000) throw new Error('NBT 计数异常 ' + n); return n; };
-    if (t === 1) return rb();
-    if (t === 2) return u16();
+  // 所有读取统一先查剩余字节：截断/伪造长度必须抛受控错误，而不是让 Buffer.read* 抛 RangeError 或静默读出空字符串。
+  const need = n => { if (!Number.isFinite(n) || n < 0 || n > buf.length - p) throw new Error('NBT 数据被截断或长度非法'); };
+  const rb = () => { need(1); return buf[p++]; };
+  const i8 = () => { need(1); return buf.readInt8(p++); };
+  const i16 = () => { need(2); const v = buf.readInt16BE(p); p += 2; return v; };
+  const u16 = () => { need(2); const v = buf.readUInt16BE(p); p += 2; return v; };
+  const i32 = () => { need(4); const v = buf.readInt32BE(p); p += 4; return v; };
+  const i64 = () => { need(8); const v = Number(buf.readBigInt64BE(p)); p += 8; return v; };
+  const nm = () => { const n = u16(); need(n); const s = buf.toString('utf8', p, p + n); p += n; return s; };
+  // 计数一律设上限：文件被截断/损坏时，一个假的巨大 n 会让这里死循环或撑爆内存，
+  // 面板是单进程，卡住就等于整个面板没响应。
+  const cnt = n => { if (!Number.isInteger(n) || n < 0 || n > NBT_MAX_COUNT) throw new Error('NBT 计数异常 ' + n); return n; };
+  const body = (t, depth) => {
+    if (depth > NBT_MAX_DEPTH) throw new Error('NBT 嵌套过深');
+    if (t === 1) return i8();                       // TAG_Byte 是有符号的：以前直接 buf[p++] 把 -1 读成 255
+    if (t === 2) return i16();                      // TAG_Short 同样有符号
     if (t === 3) return i32();
     if (t === 4) return i64();
-    if (t === 5) { const v = buf.readFloatBE(p); p += 4; return v; }
-    if (t === 6) { const v = buf.readDoubleBE(p); p += 8; return v; }
-    if (t === 7) { const n = cnt(i32()); const v = buf.slice(p, p + n); p += n; return v; }
+    if (t === 5) { need(4); const v = buf.readFloatBE(p); p += 4; return v; }
+    if (t === 6) { need(8); const v = buf.readDoubleBE(p); p += 8; return v; }
+    if (t === 7) { const n = cnt(i32()); need(n); const v = buf.slice(p, p + n); p += n; return v; }
     if (t === 8) return nm();
-    if (t === 9) { const et = rb(), n = cnt(i32()); const a = []; for (let i = 0; i < n; i++) a.push(body(et)); return a; }
-    if (t === 10) { const o = {}; for (;;) { const et = rb(); if (!et) break; o[nm()] = body(et); if (Object.keys(o).length > 2000000) throw new Error('NBT 复合标签过大'); } return o; }
-    if (t === 11) { const n = cnt(i32()); const a = []; for (let i = 0; i < n; i++) a.push(i32()); return a; }
-    if (t === 12) { const n = cnt(i32()); const a = []; for (let i = 0; i < n; i++) a.push(i64()); return a; }   // TAG_Long_Array：以前缺这一支，带长整数组的 level.dat 直接解析失败
+    if (t === 9) {
+      const et = rb(), n = cnt(i32());
+      if (et < 1 || et > 12) { if (et === 0 && n === 0) return []; throw new Error('NBT 列表元素类型非法 ' + et); }
+      if (n > buf.length - p) throw new Error('NBT 列表长度超过剩余数据');
+      const a = []; for (let i = 0; i < n; i++) a.push(body(et, depth + 1)); return a;
+    }
+    if (t === 10) {
+      // 用无原型对象：键名是 __proto__ 时不再改写对象原型（否则字段凭空继承/丢失），也避免伪造标签污染后续判断。
+      const o = Object.create(null); let count = 0;
+      for (;;) {
+        const et = rb(); if (!et) break;
+        if (et > 12) throw new Error('未知 NBT 标签类型 ' + et);
+        const key = nm(); o[key] = body(et, depth + 1); count++;
+        if (count > NBT_MAX_COUNT) throw new Error('NBT 复合标签过大');
+      }
+      return o;
+    }
+    if (t === 11) { const n = cnt(i32()); if (n > Math.floor((buf.length - p) / 4)) throw new Error('NBT 数组长度超过剩余数据'); const a = []; for (let i = 0; i < n; i++) a.push(i32()); return a; }
+    if (t === 12) { const n = cnt(i32()); if (n > Math.floor((buf.length - p) / 8)) throw new Error('NBT 数组长度超过剩余数据'); const a = []; for (let i = 0; i < n; i++) a.push(i64()); return a; }   // TAG_Long_Array：以前缺这一支，带长整数组的 level.dat 直接解析失败
     throw new Error('未知 NBT 标签类型 ' + t);
   };
   const rt = rb();
-  return { name: nm(), root: body(rt) };
+  if (rt < 1 || rt > 12) throw new Error('未知 NBT 根标签类型 ' + rt);
+  return { name: nm(), root: body(rt, 0) };
 }
 let spawnCache = { at: 0, val: null };
 function worldSpawn() {
@@ -6270,8 +6357,10 @@ function itemBrief(it) {
   const keys = Object.keys(comps);
   const dmg = comps['minecraft:damage'];
   const enchObj = comps['minecraft:enchantments'];
-  const ench = enchObj && typeof enchObj === 'object'
-    ? Object.keys(enchObj).map(k => ({ id: k, lvl: Number(enchObj[k]) })).filter(e => Number.isFinite(e.lvl)) : [];
+  // 1.21.5+ 的 enchantments 组件把等级表包在 levels 里（还可能有 show_in_tooltip 之类的同级字段）；旧格式是平铺 id->等级
+  const enchMap = enchObj && typeof enchObj === 'object' && enchObj.levels && typeof enchObj.levels === 'object' ? enchObj.levels : enchObj;
+  const ench = enchMap && typeof enchMap === 'object'
+    ? Object.keys(enchMap).map(k => ({ id: k, lvl: Number(enchMap[k]) })).filter(e => Number.isFinite(e.lvl)) : [];
   // custom_name 可能是纯文本，也可能是整段 JSON 组件（游戏里改名牌写进去的就是 JSON）
   let custom = '';
   const rawName = comps['minecraft:custom_name'];
@@ -6280,7 +6369,13 @@ function itemBrief(it) {
     else custom = rawName;
   } else if (rawName && typeof rawName === 'object') custom = flatComponentText(rawName);
   const pot = comps['minecraft:potion_contents'] && comps['minecraft:potion_contents'].potion;
-  const cont = Array.isArray(comps['minecraft:container']) ? comps['minecraft:container'].map(itemBrief).filter(Boolean) : [];
+  // container 组件在 1.20.5+ 里是 [{slot, item:{id,count,components}}] 包装项，直接 map(itemBrief) 永远得不到 id；
+  // 兼容直接是物品栈的旧形状，并把包装层的 slot 转成 itemBrief 认识的 Slot。
+  const rawCont = comps['minecraft:container'];
+  const cont = Array.isArray(rawCont)
+    ? rawCont.map(x => itemBrief(x && typeof x === 'object' && x.item && typeof x.item === 'object'
+      ? Object.assign({}, x.item, { Slot: x.slot }) : x)).filter(Boolean)
+    : [];
   let extra = [];
   if (dmg !== undefined) extra.push('损耗 ' + dmg);
   if (ench.length) extra.push('附魔 ' + ench.length + ' 项');
@@ -10564,7 +10659,7 @@ WantedBy=multi-user.target
       const findings = modFindings(meta, target, { runtime: rt, installed: installedIndex(), fileName: name });
       const rec = { id, at: Date.now(), name, file: id + ext, target, size, sha1, source: '上传', meta, findings,
         serverDir: SERVER_DIR, stageRuntime: { mc: rt.mc, kind: rt.kind, label: rt.kindLabel } };
-      if (!writeJsonSafe(path.join(MOD_STAGING, id + '.json'), rec)) return send(500, { error: '暂存记录写不下来' });
+      if (!writeJsonSafe(path.join(MOD_STAGING, id + '.json'), rec)) { try { fs.unlinkSync(dest); } catch (e) {} return send(500, { error: '暂存记录写不下来' }); }
       audit('panel', '上传待安装包 ' + name + '（' + Math.round(size / 1024) + ' KB，' + meta.id + '，判为 ' + target + '）');
       return send(200, { ok: true, item: stageView(rec) });
     }
@@ -10595,7 +10690,7 @@ WantedBy=multi-user.target
       const findings = modFindings(meta, target, { runtime: rt, installed: installedIndex(), fileName: name });
       const rec = { id, at: Date.now(), name, file: id + ext, target, size: fs.statSync(dest).size, sha1, source: '链接 ' + raw.slice(0, 120), meta, findings,
         serverDir: SERVER_DIR, stageRuntime: { mc: rt.mc, kind: rt.kind, label: rt.kindLabel } };
-      if (!writeJsonSafe(path.join(MOD_STAGING, id + '.json'), rec)) return send(500, { error: '暂存记录写不下来' });
+      if (!writeJsonSafe(path.join(MOD_STAGING, id + '.json'), rec)) { try { fs.unlinkSync(dest); } catch (e) {} return send(500, { error: '暂存记录写不下来' }); }
       audit('panel', '从链接取回待安装包 ' + name + '（' + meta.id + '）');
       return send(200, { ok: true, item: stageView(rec) });
     }
@@ -10607,7 +10702,7 @@ WantedBy=multi-user.target
       const stages = [];
       for (const id of ids) { const st = readStage(id); if (!st) return send(404, { error: '暂存文件不存在或已过期：' + id }); stages.push(st); }
       // 切服后旧暂存包仍留在 panel/mod-staging（这是面板级目录）：不拦的话，一台 26.3 的包可能被装进 1.21.4 的服。
-      const foreign = stages.filter(st => st.serverDir && path.resolve(st.serverDir) !== path.resolve(SERVER_DIR));
+      const foreign = stages.filter(st => stageForeignServer(st));
       if (foreign.length) return send(400, { error: '这些暂存包属于另一台服务端，不能装进当前目录：' +
         foreign.map(st => st.name + '（' + st.serverDir + '）').join('、') + '。请切回那台服，或重新按当前版本取回。',
         foreign: foreign.map(st => ({ id: st.id, name: st.name, serverDir: st.serverDir })) });

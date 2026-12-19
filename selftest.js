@@ -4252,6 +4252,145 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       /备份文件名一直撞名/.test(bk10), '检查 backupZipNowInner');
   } catch (e) { ok('整包备份在文件名同一秒撞名时顺延一秒找空位（不会覆盖同秒已有的合法包，校验失败删文件时也不会连带毁掉上一份备份）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
+  // ---------- 2026-12-19 第十一轮审查：模组暂存元数据路径穿越、NBT 边界/原型、访客日志原型与 IPv6、坏服务端登记、历史文件名校验、切服监听缓存、物品组件 ----------
+  {
+    let tmp11 = '', cx11 = null, libs11 = null, goodId11 = 'bbbbbbbbbbbbbbbb', badId11 = 'aaaaaaaaaaaaaaaa';
+    try {
+      const vm11 = require('vm');
+      tmp11 = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-stage11-'));
+      const stg11 = path.join(tmp11, 'staging'), victim11 = path.join(tmp11, 'victim.jar');
+      fs.mkdirSync(stg11); fs.writeFileSync(victim11, 'KEEP-OUTSIDE');
+      const js11 = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return d; } };
+      libs11 = vm11.createContext({ fs, path, MOD_STAGING: stg11, MOD_STAGE_TTL: 24 * 3600e3, SERVERS_F: '', SERVER_DIR: path.join(tmp11, 'srv'), json: js11 });
+      vm11.runInContext((src.match(/^const MOD_STAGE_ID_RE = .*$/m) || [''])[0] + '\n' + (src.match(/^const MOD_STAGE_FILE_RE = .*$/m) || [''])[0] + '\n'
+        + ['modStageFileOf', 'stageRecordOk', 'stageForeignServer', 'cleanModStaging', 'stagedList', 'readStage'].map(n => grab5(src, n)).join('\n'), libs11);
+      fs.writeFileSync(path.join(stg11, badId11 + '.json'), JSON.stringify({ id: badId11, file: '../victim.jar', at: 0, name: 'evil.jar', meta: { id: 'evil' }, target: 'mods' }));
+      fs.writeFileSync(path.join(stg11, goodId11 + '.jar'), 'GOOD-JAR');
+      const goodRec11 = { id: goodId11, file: goodId11 + '.jar', at: Date.now(), name: 'good.jar', meta: { id: 'good' }, target: 'mods' };
+      fs.writeFileSync(path.join(stg11, goodId11 + '.json'), JSON.stringify(goodRec11));
+      libs11.badRead = libs11.readStage(badId11);
+      libs11.listBefore = libs11.stagedList().map(x => x.id);
+      libs11.goodRead = libs11.readStage(goodId11);
+      libs11.cleaned = libs11.cleanModStaging();
+      libs11.victimAlive = fs.existsSync(victim11) && fs.readFileSync(victim11, 'utf8') === 'KEEP-OUTSIDE';
+      libs11.badMetaGone = !fs.existsSync(path.join(stg11, badId11 + '.json'));
+      libs11.goodStill = fs.existsSync(path.join(stg11, goodId11 + '.jar')) && fs.existsSync(path.join(stg11, goodId11 + '.json'));
+      libs11.goodPath = String(libs11.goodRead && libs11.goodRead.path || '');
+    } catch (e) { libs11 = libs11 || {}; libs11.err = String(e.message || e); }
+    ok('模组暂存元数据不再能路径穿越：j.file="../victim.jar" 的记录不会被列出/读取，cleanModStaging 只删暂存区内的过期文件、绝不删外面的文件，合法暂存包不受影响',
+      !libs11.err && libs11.badRead === null && libs11.listBefore.length === 1 && libs11.listBefore[0] === goodId11 &&
+        libs11.goodPath === path.join(tmp11, 'staging', goodId11 + '.jar') && libs11.cleaned === 1 &&
+        libs11.victimAlive && libs11.badMetaGone && libs11.goodStill,
+      libs11.err || JSON.stringify({ bad: !!libs11.badRead, list: libs11.listBefore, cleaned: libs11.cleaned, victim: libs11.victimAlive, good: libs11.goodStill }));
+    try { if (tmp11) fs.rmSync(tmp11, { recursive: true, force: true }); } catch (e) {}
+  }
+  try {
+    const vm11 = require('vm');
+    const cx11 = vm11.createContext({ fs, zlib: require('zlib') });
+    vm11.runInContext(grab5(src, 'readNBT'), cx11);
+    const tf11 = (name, b) => { const p = path.join(os.tmpdir(), 'mcpanel-nbt11-' + name + '-' + process.pid + '.dat'); fs.writeFileSync(p, b); return p; };
+    const fTrunc = tf11('trunc', Buffer.from([10, 0, 0, 8, 0, 1, 120, 0, 50]));
+    const fPrim = tf11('prim', Buffer.from([10, 0, 0, 3, 0, 1, 97, 0, 1]));
+    const fSigned = tf11('signed', Buffer.from([10, 0, 0, 1, 0, 1, 98, 0xFF, 2, 0, 1, 115, 0xFF, 0xFF, 0]));
+    let eTrunc = '', ePrim = '', nSigned = null;
+    try { cx11.readNBT(fTrunc); } catch (e) { eTrunc = String(e.message || e); }
+    try { cx11.readNBT(fPrim); } catch (e) { ePrim = String(e.message || e); }
+    try { nSigned = cx11.readNBT(fSigned); } catch (e) {}
+    for (const p of [fTrunc, fPrim, fSigned]) { try { fs.unlinkSync(p); } catch (e) {} }
+    ok('readNBT 对截断的字符串/整数不再静默读空或抛 Buffer RangeError，统一抛受控的 NBT 错误',
+      /NBT/.test(eTrunc) && /NBT/.test(ePrim) && !/RangeError|outside buffer/i.test(eTrunc + ePrim),
+      'trunc=' + eTrunc.slice(0, 50) + ' prim=' + ePrim.slice(0, 50));
+    ok('readNBT 的 TAG_Byte / TAG_Short 按规范读成有符号数（0xFF 是 -1，而不是 255；0xFFFF 是 -1，而不是 65535）',
+      !!nSigned && !!nSigned.root && nSigned.root.b === -1 && nSigned.root.s === -1,
+      'b=' + (nSigned && nSigned.root && nSigned.root.b) + ' s=' + (nSigned && nSigned.root && nSigned.root.s));
+    const pkey = Buffer.from('__proto__'), pval = Buffer.from('polluted'), pyes = Buffer.from('yes');
+    const fProto = tf11('proto', Buffer.concat([Buffer.from([10, 0, 0, 10, 0, pkey.length]), pkey,
+      Buffer.from([8, 0, pval.length]), pval, Buffer.from([0, pyes.length]), pyes, Buffer.from([0, 0])]));
+    let nProto = null; try { nProto = cx11.readNBT(fProto); } catch (e) {}
+    const deep = [10, 0, 0];
+    for (let i = 0; i < 600; i++) deep.push(10, 0, 1, 97);
+    for (let i = 0; i < 601; i++) deep.push(0);
+    const fDeep = tf11('deep', Buffer.from(deep));
+    let eDeep = ''; try { cx11.readNBT(fDeep); } catch (e) { eDeep = String(e.message || e); }
+    for (const p of [fProto, fDeep]) { try { fs.unlinkSync(p); } catch (e) {} }
+    ok('readNBT 的复合标签用无原型对象：__proto__ 字段作为普通键保留、不污染/不继承原型；超过 512 层的恶意嵌套抛「嵌套过深」而不是栈溢出',
+      !!nProto && Object.getPrototypeOf(nProto.root) === null && Object.prototype.hasOwnProperty.call(nProto.root, '__proto__') &&
+        nProto.root.polluted === undefined && nProto.root['__proto__'] && nProto.root['__proto__'].polluted === 'yes' &&
+        /嵌套过深/.test(eDeep),
+      'proto=' + (nProto && Object.keys(nProto.root).join(',')) + ' deep=' + eDeep.slice(0, 40));
+  } catch (e) { ok('readNBT 的边界/符号/原型/深度加固', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm11 = require('vm');
+    const protoBefore11 = Object.prototype.hasOwnProperty.call(Object.prototype, 'sessions');
+    const cx11v = vm11.createContext({
+      path, SERVER_DIR: path.join(os.tmpdir(), 'mcpanel-srv11'), json: () => [],
+      logScan: () => ({ files: [{ p: 'latest.log' }], groups: [{ p: 'latest.log', lines: 4, entries: [
+        { at: 1000, lv: 'INFO', src: '', msg: '__proto__[/1.2.3.4:5555] logged in with entity id 1' },
+        { at: 2000, lv: 'INFO', src: '', msg: 'Steve[/[2001:db8::1]:5555] logged in with entity id 2' },
+        { at: 3000, lv: 'INFO', src: '', msg: 'Steve lost connection: Disconnected' },
+        { at: 4000, lv: 'INFO', src: '', msg: '__proto__ lost connection: Disconnected' }
+      ] }] })
+    });
+    vm11.runInContext(grab5(src, 'scanVisits'), cx11v);
+    const vis11 = cx11v.scanVisits(7);
+    const vp11 = vis11.visitors.find(v => v.name === '__proto__');
+    const vs11 = vis11.visitors.find(v => v.name === 'Steve');
+    const polluted11 = Object.prototype.hasOwnProperty.call(Object.prototype, 'sessions') || Object.prototype.hasOwnProperty.call(Object.prototype, 'joins');
+    ok('访问记录用无原型表：日志里玩家名是 __proto__ 也不会把会话写进 Object.prototype 或丢记录；IPv6 来源 /[2001:db8::1]:5555 正确提取为 2001:db8::1',
+      vis11.visitors.length === 2 && !!vp11 && vp11.joins === 1 && !polluted11 && protoBefore11 === false &&
+        !!vs11 && vs11.ipList.length === 1 && vs11.ipList[0] === '2001:db8::1',
+      JSON.stringify({ n: vis11.visitors.length, names: vis11.visitors.map(v => v.name), ip: vs11 && vs11.ipList, polluted: polluted11 }));
+  } catch (e) { ok('访问记录用无原型表：日志里玩家名是 __proto__ 也不会把会话写进 Object.prototype 或丢记录；IPv6 来源 /[2001:db8::1]:5555 正确提取为 2001:db8::1', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm11 = require('vm');
+    const cx11r = vm11.createContext({ json: () => ({ active: '/srv/a', list: [{ dir: '/srv/a', name: 'A' }, { dir: 123 }, { dir: {} }, { dir: '   ' }, null] }), path, SERVERS_F: 'servers.json' });
+    vm11.runInContext(grab5(src, 'readServerReg'), cx11r);
+    const rr11 = cx11r.readServerReg();
+    ok('servers.json 里 dir 被手改成数字/对象/空串时 readServerReg 跳过坏条目，不再抛 TypeError 让 /api/servers 500',
+      rr11.list.length === 1 && rr11.list[0].dir === path.resolve('/srv/a') && rr11.list[0].name === 'A' && rr11.active === '/srv/a',
+      JSON.stringify(rr11).slice(0, 140));
+  } catch (e) { ok('servers.json 里 dir 被手改成数字/对象/空串时 readServerReg 跳过坏条目，不再抛 TypeError 让 /api/servers 500', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  {
+    const tmp11h = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-hist11-'));
+    try {
+      const vm11 = require('vm');
+      const srv11h = path.join(tmp11h, 'srv'); fs.mkdirSync(path.join(srv11h, 'mods'), { recursive: true });
+      fs.writeFileSync(path.join(srv11h, 'outside.jar'), 'x'); fs.writeFileSync(path.join(srv11h, 'mods', 'real.jar'), 'y');
+      const cx11h = vm11.createContext({ fs, path, SERVER_DIR: srv11h, MOD_BACKUPS: path.join(tmp11h, 'panel', 'mod-backups') });
+      vm11.runInContext(grab5(src, 'safeFileName') + '\n' + grab5(src, 'modHistoryView'), cx11h);
+      const bad11h = cx11h.modHistoryView({ dir: 'mods', file: '../outside.jar', serverDir: srv11h, replaced: [], at: 1 });
+      const good11h = cx11h.modHistoryView({ dir: 'mods', file: 'real.jar', serverDir: srv11h, replaced: [], at: 1 });
+      ok('安装历史展示的 current 也校验文件名：坏记录里的 ../outside.jar 不再把目录外文件当成当前版本并标成可回滚，合法记录照常',
+        bad11h.current === '' && bad11h.canRollback === false && good11h.current === 'real.jar' && good11h.canRollback === true,
+        'bad=' + bad11h.current + '/' + bad11h.canRollback + ' good=' + good11h.current + '/' + good11h.canRollback);
+    } catch (e) { ok('安装历史展示的 current 也校验文件名：坏记录里的 ../outside.jar 不再把目录外文件当成当前版本并标成可回滚，合法记录照常', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp11h, { recursive: true, force: true }); } catch (e) {}
+  }
+  try {
+    const rp11 = src.slice(src.indexOf('function reapplyPaths()'), src.indexOf('// 面板目录类配置的四个键'));
+    ok('切换服务端目录时同时清掉 listenCache（监听地址是按上一台服的端口查的，25 秒内不能拿旧结论给新服做安全体检）',
+      /let listenCache = \{ at: 0, val: \{\} \};/.test(src) && /listenCache = \{ at: 0, val: \{\} \};[^\n]*监听地址/.test(rp11),
+      '检查 reapplyPaths 的 listenCache 重置');
+  } catch (e) { ok('切换服务端目录时同时清掉 listenCache（监听地址是按上一台服的端口查的，25 秒内不能拿旧结论给新服做安全体检）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm11 = require('vm');
+    const cx11i = vm11.createContext({});
+    vm11.runInContext(grab5(src, 'flatComponentText') + '\n' + grab5(src, 'itemBrief'), cx11i);
+    const it11 = cx11i.itemBrief({ id: 'minecraft:shulker_box', Slot: 40, count: 1, components: {
+      'minecraft:custom_name': { text: '补给箱' },
+      'minecraft:enchantments': { levels: { 'minecraft:sharpness': 5, 'minecraft:mending': 1 }, show_in_tooltip: true },
+      'minecraft:container': [
+        { slot: 0, item: { id: 'minecraft:diamond', count: 3, components: {} } },
+        { slot: 2, item: { id: 'minecraft:apple', count: 2 } }
+      ]
+    } });
+    ok('itemBrief 认得 1.20.5+ 的 container 包装项 [{slot,item}] 与 1.21.5+ 的 enchantments.levels，箱子不再显示 0 格、附魔等级不再把 show_in_tooltip 当附魔',
+      !!it11 && it11.container.length === 2 && it11.container[0].id === 'diamond' && it11.container[0].count === 3 && it11.container[0].slot === 0 &&
+        it11.container[1].slot === 2 && it11.ench.length === 2 && it11.ench.find(e => e.id === 'minecraft:sharpness').lvl === 5 &&
+        it11.note.includes('内含 2 格') && it11.note.includes('附魔 2 项'),
+      JSON.stringify({ cont: it11 && it11.container.map(x => x.id + ':' + x.slot + 'x' + x.count), ench: it11 && it11.ench, note: it11 && it11.note }));
+  } catch (e) { ok('itemBrief 认得 1.20.5+ 的 container 包装项 [{slot,item}] 与 1.21.5+ 的 enchantments.levels，箱子不再显示 0 格、附魔等级不再把 show_in_tooltip 当附魔', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

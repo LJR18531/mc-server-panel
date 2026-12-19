@@ -109,6 +109,16 @@
 - 整包备份文件名只精确到秒：同一秒连做两次备份会撞名，后一次 tar 覆盖前一个合法包，校验失败清理时还会连带删掉上一份。现在撞名就顺延一秒找空位，找不到则明确失败。
 - 自检新增 7 条断言（zip 中央目录长条目、注释内假 EOCD、定时任务卡死/坏指令/无效 once、切服缓存重置、SHA-512 校验、保险库公私钥配对、同秒备份撞名），共 627 项；另把切换目录/多目录校验用的临时第二实例固定等 2.6 秒改为轮询 `/api/whoami` 就绪、杀掉后等进程真正退出再起下一个，消除 Windows 冷启动/端口复用偶发假失败。
 
+### 第十一轮审查修复（2026-12-19）
+- 模组暂存元数据在盘上可被手改：`mod-staging/*.json` 里的 `file` 若写成 `../xxx` 或绝对路径，清理（`cleanModStaging`）、列表（`stagedList`）、读取（`readStage`）以及安装/删除/真实 IP/RCON 插件流程就会跟着 `unlink` 或安装暂存目录外的任意文件。现在统一把暂存二进制锁成 `mod-staging/<16位id>.<jar|zip|mrpack>`，校验 id/文件前缀/目录一致；清理时元数据与二进制分开处理，坏记录只删元数据绝不动外面文件；暂存目录或名称字段异常也不再让 `/api/mods`、`/api/mod/install` 抛 TypeError。
+- `readNBT` 读取前不校验剩余字节：截断的文件会让 `Buffer.read*` 抛 `RangeError`，伪造的字符串长度还会被静默读成空串；TAG_Byte / TAG_Short 也被当成无符号数（`-1` 读成 `255`）。现在统一做边界与长度检查、64 MB 解压上限、512 层嵌套上限；按规范读取有符号 Byte/Short，并用无原型对象保存复合标签，`__proto__` 字段不再改写对象原型或丢失。
+- 访问记录 `scanVisits` 用普通对象存玩家名和在线会话：日志里出现玩家名 `__proto__` 时，`byName['__proto__']` 命中 `Object.prototype`，会话字段会写到全局原型上并丢失访客记录；IPv6 来源 `/[...]:端口` 也被 `split(':')[0]` 截成 `[`。现在改用无原型表、登录行正则支持嵌套方括号，并正确提取 IPv6 地址。
+- `servers.json` 里的 `dir` 被手改成数字/对象/空串时，`readServerReg` 直接 `path.resolve(x.dir)` 抛 TypeError，导致 `/api/servers` 500；现在跳过坏条目。
+- 安装历史展示 `modHistoryView` 计算 `current` 时没校验 `e.file`，坏记录里的 `../xxx` 能探测 `SERVER_DIR` 外的文件并把不可回滚的条目标成可回滚；现在与 `modRollbackPlan` 使用同一套 `safeFileName` / basename 校验。
+- 切换服务端目录时漏清 `listenCache`（按上一台服端口探测的监听地址），25 秒内安全体检可能拿旧端口结论；现在 `reapplyPaths` 一并重置。
+- `itemBrief` 不认 1.20.5+ 物品组件的 `minecraft:container` 包装项 `[{slot,item}]`，箱子/潜影盒永远显示 0 格；1.21.5+ 的 `minecraft:enchantments.levels` 也会被读成 `show_in_tooltip` 附魔。现在拆开包装层并兼容 `levels` 结构。
+- 自检新增 9 条断言（暂存路径穿越、NBT 截断、有符号 Byte/Short、NBT 原型与深度、访客日志原型与 IPv6、坏服务端登记、历史文件名、切服监听缓存、物品容器与附魔组件），共 636 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。
