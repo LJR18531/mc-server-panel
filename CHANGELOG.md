@@ -61,6 +61,17 @@
 - `pq-crypto.js` 的 `sealFile` / `openFile` 直接用一次 `fs.writeSync` 写每块数据：`writeSync` 对普通文件也可能短写，留下截断的密文/明文。现在统一走 `writeAllSync` 循环写完。
 - 自检新增 7 条断言（路径清空、usercache 大小写、多世界快照排序、BlockHistory 文案、正版验证文案、磁盘告警盘符、pq 短写），共 596 项。
 
+### 第五轮审查修复（2026-12-19）
+- `/api/file` POST 要新建一份尚不存在的 `server.properties` 时，回填密钥那步仍无条件 `fs.readFileSync(abs)`，直接抛 ENOENT 变成 500（文件其实能写、旧文件却不存在）。现在密钥回填只在旧文件存在时做。
+- `/api/banip` 的 IPv6 校验用宽松字符类 `/^[0-9a-fA-F:]{3,45}$/`，`::::`、`1:2:3` 这类非法地址也能通过并把 RCON 命令发出去回 200。现在统一用 `net.isIP` 严格校验。
+- `/api/ban` 与 `/api/kick` 的理由只接受 ASCII + 汉字，带中文标点（「使用外挂，请自重！」）或其它符号的理由会被静默丢掉，封禁记录看起来没有原因。现在改为清掉控制字符、截断到 40 字后保留。
+- `/api/password` 的 `set` / `gen` / `get` / `reset` 各写了一套计分板失败回文正则：`get` 缺 `has no score`，`reset` 缺 `could not` / `failed to` / `invalid`，会把没生效的吊销当成功。现在统一走 `scoreCmdFailed()` 一处判断。
+- 回滚 `server.properties` 时，如果当前线上已经没有某个密钥/种子键，而历史快照里只剩脱敏占位符，旧逻辑直接 `continue` 会把 `PW_MASK` 原文写回 `rcon.password` / `level-seed`。现在删除该占位行，不再写入假值。
+- 回滚 `server.properties` 前自动留的快照把 diff 算成了 `propsDiff(after, cur)`（新→旧），设置页历史里每项显示的旧值/新值方向都是反的。现在改为 `propsDiff(cur, after)`。
+- `readNBT` 只支持到标签类型 11，缺 `TAG_Long_Array`（类型 12）：带长整数组的 level.dat 会报「未知 NBT 标签类型 12」，影响出生点读取、恢复演练与备份校验。现在补上类型 12。
+- 安全体检 `max-players > 20` 的提示写死「你要求的是 10 人」并一键改回 10，和阈值 20 自相矛盾。现在统一为原版默认 20 的说明和改回 20。
+- 自检新增 8 条断言（新建 properties、IP 校验、封禁理由、计分板回文、回滚占位符、回滚 diff 方向、NBT 12、max-players 文案），共 604 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。

@@ -3718,6 +3718,111 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       'got=' + got4 + ' calls=' + chunks4.length);
   } catch (e) { ok('pq-crypto 加密/解密落盘用 writeAllSync 循环处理短写（fs.writeSync 对普通文件也可能只写一部分）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
 
+  // ---------- 2026-12-19 第五轮审查：新建 properties 500 / IP 校验 / 封禁理由 / 计分板回文 / 回滚占位符与 diff / NBT 12 / max-players 文案 ----------
+  const grab5 = (text, name) => {
+    const i = text.indexOf('function ' + name + '('); if (i < 0) throw new Error('找不到 ' + name);
+    let d = 0, j = text.indexOf('{', i); for (let k = j; k < text.length; k++) { if (text[k] === '{') d++; else if (text[k] === '}') { d--; if (!d) return text.slice(i, k + 1); } }
+    throw new Error(name + ' 没闭合');
+  };
+  {
+    const fp5 = src.slice(src.indexOf("u.pathname === '/api/file' && req.method === 'POST'"), src.indexOf("u.pathname === '/api/filehistory'"));
+    ok('/api/file 新建尚不存在的 server.properties 不再因回填密钥读空文件抛 ENOENT（回填只在旧文件存在时做）',
+      /if \(abs === path\.resolve\(PROPS\) && fs\.existsSync\(abs\)\)/.test(fp5) &&
+        !/if \(abs === path\.resolve\(PROPS\)\) \{\s*const cur = fs\.readFileSync/.test(fp5),
+      'POST 新文件时 snapshot 为 null，但旧逻辑仍 readFileSync(PROPS) 抛 ENOENT → 500');
+  }
+  {
+    const bip5 = src.slice(src.indexOf("u.pathname === '/api/banip'"), src.indexOf("u.pathname === '/api/password'"));
+    ok('/api/banip 用 net.isIP 严格校验地址（宽松 IPv6 正则曾放行 "::::" 这类坏地址，RCON 命令发了却回 200）',
+      /if \(!net\.isIP\(ip\)\)/.test(bip5) && !/\[0-9a-fA-F:\]\{3,45\}/.test(bip5),
+      'net.isIP 只认合法 IPv4/IPv6');
+  }
+  try {
+    const vm5 = require('vm');
+    const cx5 = vm5.createContext({});
+    vm5.runInContext(grab5(src, 'banReasonText'), cx5);
+    const r1 = cx5.banReasonText('使用外挂，请自重！');
+    const r2 = cx5.banReasonText('恶意\n破坏\t建筑');
+    ok('/api/ban & kick 理由不再因中文标点被静默丢掉，同时仍清掉控制字符并截到 40 字',
+      r1 === '使用外挂，请自重！' && r2 === '恶意 破坏 建筑' &&
+        /const br = \(a === 'ban' \|\| a === 'kick'\) \? banReasonText\(b\.reason\)/.test(src),
+      'r1=' + r1 + ' r2=' + r2);
+  } catch (e) { ok('/api/ban & kick 理由不再因中文标点被静默丢掉，同时仍清掉控制字符并截到 40 字', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  try {
+    const vm5 = require('vm');
+    const cx5 = vm5.createContext({});
+    vm5.runInContext(grab5(src, 'scoreCmdFailed'), cx5);
+    const sf = cx5.scoreCmdFailed;
+    const pwsrc5 = src.slice(src.indexOf("u.pathname === '/api/password'"), src.indexOf("u.pathname === '/api/report'"));
+    ok('计分板密码接口统一用 scoreCmdFailed 判失败（补上 has no score 及 reset 缺的 could not / failed to / invalid）',
+      sf('Steve has no score for login_password') && sf('Could not get score of Steve for login_password') && sf('Invalid objective') && sf('Failed to set score') &&
+        !sf("Set Steve's score of login_password to 123456") && !sf("Reset Steve's score of login_password") &&
+        (pwsrc5.match(/scoreCmdFailed\(/g) || []).length >= 4 && !/has not made any progress\|unable to find\|could not/.test(pwsrc5),
+      'set/gen/reset/get 四路都走同一判断');
+  } catch (e) { ok('计分板密码接口统一用 scoreCmdFailed 判失败（补上 has no score 及 reset 缺的 could not / failed to / invalid）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  let rp5 = null, rpErr5 = '';
+  try {
+    const vm5 = require('vm');
+    const base5 = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-restore5-'));
+    const tp5 = path.join(base5, 'server.properties'), th5 = path.join(base5, 'hist');
+    fs.mkdirSync(th5);
+    fs.writeFileSync(tp5, 'motd=hi\nmax-players=20\n');
+    const sid5 = '2026-12-19T01-02-03-000-abc5';
+    fs.writeFileSync(path.join(th5, sid5 + '.properties'), 'motd=old\nrcon.password=__MASK__\nlevel-seed=__MASK__\n');
+    fs.writeFileSync(path.join(th5, sid5 + '.json'), JSON.stringify({ id: sid5, at: 1, note: 't', diff: null }));
+    const cx5 = {
+      fs, crypto, path, PROPS: tp5, HIST_DIR: th5,
+      PW_MASK: '__MASK__', DISPLAY_MASK_KEYS: ['rcon.password', 'level-seed'], SECRET_KEYS: ['rcon.password'],
+      isMaskKey: k => ['rcon.password', 'level-seed'].includes(String(k || '')),
+      json: (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } },
+      lockFile() {}, memoClear() {}, audit() {},
+    };
+    const maskDef5 = (src.match(/^const maskDiff = .*$/m) || [''])[0];
+    vm5.runInContext(maskDef5 + '\n' + ['parsePropsText', 'readProps', 'propsDiff', 'redactPropsText', 'snapshotProps', 'restoreProps'].map(n => grab5(src, n)).join('\n'), vm5.createContext(cx5));
+    const res5 = cx5.restoreProps(sid5);
+    const after5 = fs.readFileSync(tp5, 'utf8');
+    const hist5 = fs.readdirSync(th5).filter(f => f.endsWith('.json') && f !== sid5 + '.json')
+      .map(f => JSON.parse(fs.readFileSync(path.join(th5, f), 'utf8')));
+    const auto5 = hist5.find(j => /回滚/.test(String(j.note || ''))) || null;
+    rp5 = { res5, after5, auto5 };
+    try { fs.rmSync(base5, { recursive: true, force: true }); } catch (e) {}
+  } catch (e) { rpErr5 = String(e.message || e).slice(0, 120); }
+  ok('回滚 server.properties 时若当前已没有某密钥/种子键，历史快照里的打码占位符会被删掉而不是写回文件',
+    !!rp5 && !rp5.after5.includes('__MASK__') && !/^rcon\.password=/m.test(rp5.after5) && !/^level-seed=/m.test(rp5.after5) && /^motd=old$/m.test(rp5.after5),
+    rpErr5 || ('after=' + String(rp5 && rp5.after5).replace(/\r?\n/g, ' | ').slice(0, 120)));
+  ok('回滚前自动快照记录的 diff 方向正确（旧→新：motd hi → old，而不是反过来）',
+    !!rp5 && !!rp5.auto5 && Array.isArray(rp5.auto5.diff) && rp5.auto5.diff.some(d => d && d.key === 'motd' && d.from === 'hi' && d.to === 'old') &&
+      !rp5.auto5.diff.some(d => d && d.key === 'motd' && d.from === 'old' && d.to === 'hi'),
+    rpErr5 || ('diff=' + JSON.stringify(rp5 && rp5.auto5 && rp5.auto5.diff)));
+  try {
+    const vm5 = require('vm');
+    const cx5 = vm5.createContext({ fs, zlib: require('zlib') });
+    vm5.runInContext(grab5(src, 'readNBT'), cx5);
+    const nm5 = Buffer.from('arr', 'utf8');
+    const body5 = Buffer.alloc(1 + 2 + nm5.length + 4 + 16 + 1);
+    let off5 = 0;
+    body5.writeUInt8(12, off5); off5 += 1;
+    body5.writeUInt16BE(nm5.length, off5); off5 += 2; nm5.copy(body5, off5); off5 += nm5.length;
+    body5.writeInt32BE(2, off5); off5 += 4;
+    body5.writeBigInt64BE(7n, off5); off5 += 8;
+    body5.writeBigInt64BE(-5n, off5); off5 += 8;
+    body5.writeUInt8(0, off5);
+    const nbtF5 = path.join(os.tmpdir(), 'mcpanel-selftest-nbt5-' + process.pid + '.dat');
+    fs.writeFileSync(nbtF5, Buffer.concat([Buffer.from([10, 0, 0]), body5]));
+    const nbt5 = cx5.readNBT(nbtF5);
+    try { fs.unlinkSync(nbtF5); } catch (e) {}
+    ok('readNBT 支持 TAG_Long_Array（类型 12）：带长整数组的 level.dat 不再报「未知 NBT 标签类型 12」',
+      !!nbt5 && !!nbt5.root && Array.isArray(nbt5.root.arr) && nbt5.root.arr.length === 2 && nbt5.root.arr[0] === 7 && nbt5.root.arr[1] === -5,
+      'arr=' + JSON.stringify(nbt5 && nbt5.root && nbt5.root.arr));
+  } catch (e) { ok('readNBT 支持 TAG_Long_Array（类型 12）：带长整数组的 level.dat 不再报「未知 NBT 标签类型 12」', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  {
+    const mp5at = src.indexOf("if (+p['max-players'] > 20)");
+    const mp5 = mp5at < 0 ? '' : src.slice(mp5at, src.indexOf('\n', src.indexOf('add(', mp5at)));
+    ok('安全体检 max-players > 20 的提示不再写死「你要求的是 10 人」并改回 10（与阈值统一成 20）',
+      mp5at > 0 && mp5.includes("'改回 20'") && mp5.includes("'max-players': '20'") && !mp5.includes('10 人') && !mp5.includes("'max-players': '10'"),
+      mp5.slice(0, 180));
+  }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

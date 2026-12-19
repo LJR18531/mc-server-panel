@@ -1184,8 +1184,15 @@ function restoreProps(id) {
   // 否则回滚会把 RCON 密码/世界种子清掉或写成掩码——那是真事故（登不上服、种子变了）。
   let wantText = want;
   for (const k of DISPLAY_MASK_KEYS) {
-    if (cur[k] == null) continue;
-    const re = new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm');
+    const esc = k.replace(/[.\\]/g, '\\$&');
+    const re = new RegExp('^' + esc + '=.*$', 'm');
+    if (cur[k] == null) {
+      // 当前线上没有这个键，而历史快照里只剩脱敏占位符：真值已经无从回填，
+      // 必须把占位行删掉；以前直接 continue 会把 PW_MASK 原样写进 rcon.password / level-seed。
+      const mm = wantText.match(new RegExp('^' + esc + '=(.*)$', 'm'));
+      if (mm && mm[1].trim() === PW_MASK) wantText = wantText.replace(new RegExp('^' + esc + '=.*(?:\\r?\\n)?', 'm'), '');
+      continue;
+    }
     // 回填的是"当前线上真值"：必须用函数返回，否则密钥里含 $& / $' / $$ 等序列时会被 String.replace
     // 当成替换模式展开，回滚出来的 RCON 密码/种子就和原来不一样了。
     wantText = re.test(wantText) ? wantText.replace(re, () => k + '=' + cur[k]) : wantText + '\r\n' + k + '=' + cur[k];
@@ -1199,7 +1206,7 @@ function restoreProps(id) {
   if (sid) {   // 给"回滚前自动留的底"补上它那一刻真正的差异，否则界面上是空白
     try {
       const jf = path.join(HIST_DIR, sid + '.json');
-      const j = json(jf, {}); j.diff = maskDiff(propsDiff(after, cur)); fs.writeFileSync(jf, JSON.stringify(j));
+      const j = json(jf, {}); j.diff = maskDiff(propsDiff(cur, after)); fs.writeFileSync(jf, JSON.stringify(j));
     } catch (e) {}
   }
   audit('panel', '回滚 server.properties 到 ' + id + '（' + d.length + ' 项变化）');
@@ -6129,6 +6136,7 @@ function readNBT(file) {
     if (t === 9) { const et = rb(), n = cnt(i32()); const a = []; for (let i = 0; i < n; i++) a.push(body(et)); return a; }
     if (t === 10) { const o = {}; for (;;) { const et = rb(); if (!et) break; o[nm()] = body(et); if (Object.keys(o).length > 2000000) throw new Error('NBT 复合标签过大'); } return o; }
     if (t === 11) { const n = cnt(i32()); const a = []; for (let i = 0; i < n; i++) a.push(i32()); return a; }
+    if (t === 12) { const n = cnt(i32()); const a = []; for (let i = 0; i < n; i++) a.push(i64()); return a; }   // TAG_Long_Array：以前缺这一支，带长整数组的 level.dat 直接解析失败
     throw new Error('未知 NBT 标签类型 ' + t);
   };
   const rt = rb();
@@ -6745,6 +6753,16 @@ function enchSuffix(itemId, list) {
 
 function safeName(s) { const n = String(s || '').trim(); return !CTRL_RE.test(n) && NAME_RE.test(n) ? n : null; }
 function safeSel(s) { const n = String(s || '').trim(); return !CTRL_RE.test(n) && SEL_RE.test(n) ? n : null; }
+// 封禁/踢出理由：以前只认 ASCII + 汉字，带中文标点（「，。！？」）的理由会被静默丢掉，
+// 玩家看到的就是一条没写原因的封禁。控制字符仍清掉、长度仍封顶，但不该再按字符集拒绝正常中文。
+function banReasonText(s) {
+  return String(s == null ? '' : s).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 40).trim();
+}
+// 计分板指令的失败回文五花八门：reset 分支以前只认一半（缺 could not / failed to / invalid），
+// set/gen/get 各写一套也早晚漂移。统一一处判断，失败就明确报错，别把没生效说成成功。
+function scoreCmdFailed(out) {
+  return /unknown scoreboard objective|no player was found|that player does not exist|has no score|has not made any progress|unable to find|could not|can't find|failed to|invalid (?:score|objective|player)|none is set/i.test(String(out || ''));
+}
 // 密码这类值默认只露首尾，中间打码（计分板里的分数就是玩家的登录密码本身）
 function maskPw(v) { const s = String(v == null ? '' : v); return s.length <= 2 ? '**' : s[0] + '*'.repeat(Math.min(8, s.length - 2)) + s[s.length - 1]; }
 // 回给浏览器的错误消息要脱敏：Node 抛的 e.message 经常夹着绝对路径（例如 "permission denied, open" 后面跟的那个路径），
@@ -6860,7 +6878,7 @@ function securityChecks() {
   if (+p['spawn-protection'] === 0)
     add('low', '出生点保护为 0', '任何人都能改出生点附近地形。', '设为 16', { 'spawn-protection': '16' }, false);
   if (+p['max-players'] > 20)
-    add('low', '最大人数设成了 ' + p['max-players'], '你要求的是 10 人。', '改回 10', { 'max-players': '10' }, false);
+    add('low', '最大人数设成了 ' + p['max-players'], '原版默认是 20 人；调大通常是误配，也会放大被扫描和挤占资源的风险。', '改回 20', { 'max-players': '20' }, false);
   if (sn.length > 6)
     add('mid', 'FastBack 快照 ' + sn.length + ' 份，超过 6', '保留策略没生效，磁盘会一直涨。', '去「备份」页点清理旧快照', null, false);
   const df = diskFreeGB(DISK_ROOT);
@@ -9214,7 +9232,8 @@ WantedBy=multi-user.target
         wladd: 'whitelist add ' + n, wlremove: 'whitelist remove ' + n,
         op: 'op ' + n, deop: 'deop ' + n, list: 'whitelist list' };
       if (!hasOwn(map, a)) return send(400, { error: '未知动作' });
-      if ((a === 'ban' || a === 'kick') && b.reason && /^[A-Za-z0-9 _.,一-龥]{1,40}$/.test(String(b.reason))) map[a] += ' ' + String(b.reason).trim();
+      const br = (a === 'ban' || a === 'kick') ? banReasonText(b.reason) : '';
+      if (br) map[a] += ' ' + br;
       audit('panel', map[a]);
       const out = await rcon.cmd(map[a]);
       const res = { cmd: map[a], out };
@@ -9452,7 +9471,7 @@ WantedBy=multi-user.target
       if (b.action !== 'ban' && b.action !== 'pardon')
         return send(400, { error: 'action 只认 ban / pardon（收到「' + String(b.action).slice(0, 20) + '」），我不会替你猜' });
       const ip = String(b.ip || '').trim();
-      if (!/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(ip) && !/^[0-9a-fA-F:]{3,45}$/.test(ip)) return send(400, { error: 'IP 格式不对' });
+      if (!net.isIP(ip)) return send(400, { error: 'IP 格式不对' });
       const c = (b.action === 'pardon' ? 'pardon-ip ' : 'ban-ip ') + ip;
       audit('panel', c);
       return send(200, { cmd: c, out: await rcon.cmd(c) });
@@ -9490,7 +9509,7 @@ WantedBy=multi-user.target
         // 打码只动 "has <分数>" 里那串数字：以前用 raw.replace(m[1], …) 替换的是全文第一次出现的
         // 同形子串，玩家名里恰好带这串数字（如 Steve123 / 密码 123）时会把名字打掉、密码反倒原样露出来。
         const out = (m && !b.reveal) ? String(raw).replace(/(has\s+)(-?\d+)/, (s0, hd, num) => hd + maskPw(num)) : raw;
-        return send(200, { out, note: /has not made any progress|unable to find|could not|none is set/i.test(String(raw)) ? '这个人还没有密码（没注册过）。' : '' });
+        return send(200, { out, note: scoreCmdFailed(raw) ? '这个人还没有密码（没注册过）。' : '' });
       }
       if (a === 'set') {
         let pw = String(b.pw || '');
@@ -9501,7 +9520,7 @@ WantedBy=multi-user.target
         const out = await rcon.cmd(`scoreboard players set ${n} login_password ${pw}`);
         // RCON 对失败也正常 resolve（"Unknown scoreboard objective" 之类）。以前不看清回文，
         // 直接回 200 + pw，管理员会把一个根本没生效的密码当成已经保护好了。
-        if (/unknown scoreboard objective|no player was found|that player does not exist|can't find|could not|failed to|invalid (?:score|objective|player)/i.test(String(out)))
+        if (scoreCmdFailed(out))
           return send(400, { error: '服务端没有接受这条密码指令：' + String(out).trim().slice(0, 160), out });
         audit('panel', '设置密码 ' + n);
         await refreshRegistered();
@@ -9511,7 +9530,7 @@ WantedBy=multi-user.target
         // 随机 6 位数字，只在这次响应里出现一次，面板不留副本
         const pw = String(crypto.randomInt(100000, 1000000));
         const out = await rcon.cmd(`scoreboard players set ${n} login_password ${pw}`);
-        if (/unknown scoreboard objective|no player was found|that player does not exist|can't find|could not|failed to|invalid (?:score|objective|player)/i.test(String(out)))
+        if (scoreCmdFailed(out))
           return send(400, { error: '服务端没有接受这条密码指令：' + String(out).trim().slice(0, 160), out });
         audit('panel', '为 ' + n + ' 生成随机登录密码');
         await refreshRegistered();
@@ -9524,7 +9543,7 @@ WantedBy=multi-user.target
         // 注册状态就等价于"这条分数在不在"。所以只 reset 分数就是完整吊销；
         // 绝不能顺手 remove login_unverified —— 那是把人的登录锁解开。
         const out = await rcon.cmd(`scoreboard players reset ${n} login_password`);
-        if (/unknown scoreboard objective|no player was found|that player does not exist|can't find/i.test(String(out)))
+        if (scoreCmdFailed(out))
           return send(400, { error: '服务端没有接受这条吊销指令：' + String(out).trim().slice(0, 160), out });
         audit('panel', '吊销密码并强制重注册 ' + n);
         await refreshRegistered();
@@ -10278,7 +10297,7 @@ WantedBy=multi-user.target
         if (!snapshot) return send(500, { error: '改动前的快照没存下来（panel/config-history 或 panel/file-history 不可写），已取消保存' });
       }
       let text = b.text;
-      if (abs === path.resolve(PROPS)) {
+      if (abs === path.resolve(PROPS) && fs.existsSync(abs)) {
         const cur = fs.readFileSync(abs, 'utf8');
         // 编辑器永远读不到也改不掉这些密钥：占位符还原成原值，手打的新值一律丢弃。
         // 原文件里本来没有这一行时不要凭空补（rcon.password 才有"丢了就补回去"的必要）。
