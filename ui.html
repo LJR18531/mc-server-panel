@@ -3148,7 +3148,7 @@ async function drillB() {
 // ---------- 磁盘与备份校验 ----------
 async function loadDisk(){try{const d=await api('/api/disk');
  const max=Math.max(1,...d.items.map(x=>Math.max(0,x.bytes)));
- $('diskmeta').textContent='D 盘剩余 '+d.dFreeGB+' GB / '+d.dTotalGB+' GB，这个目录合计约 '+(d.total/1073741824).toFixed(2)+' GB';
+ $('diskmeta').textContent=(d.dFreeGB<0||d.dTotalGB<0?'磁盘剩余空间读不到（目录可能已卸载或不可访问）':'D 盘剩余 '+d.dFreeGB+' GB / '+d.dTotalGB+' GB')+'，这个目录合计约 '+(d.total/1073741824).toFixed(2)+' GB';
  $('disktbl').innerHTML=`<table class="srt"><tr><th>项目</th><th>位置</th><th>占用</th><th></th></tr>${d.items.map(x=>
   `<tr><td>${esc(x.label)}</td><td class="mono">${esc(x.dir)}</td><td>${x.bytes<0?'<span style="color:var(--err)">'+esc(x.error)+'</span>':('<b>'+x.MB.toFixed(1)+' MB</b>')}</td>
   <td><div style="background:var(--acc);height:6px;border-radius:var(--r-pill);width:${Math.max(2,Math.round(Math.max(0,x.bytes)/max*140))}px;opacity:.7"></div></td></tr>`).join('')}</table>`;

@@ -24,7 +24,11 @@ function hasWorld(p) { try { return fs.existsSync(path.join(p, 'level.dat')) || 
 function detectServerDir() {
   const cand = [path.join(__dirname, 'server'), path.join(ROOT, 'server'), ROOT, path.join(ROOT, 'server'),
     path.join(process.cwd(), 'server'), process.cwd()];
-  try { for (const d of fs.readdirSync(ROOT)) { const p = path.join(ROOT, d); if (fs.statSync(p).isDirectory()) cand.push(p); } } catch (e) {}
+  try {
+    for (const d of fs.readdirSync(ROOT)) {
+      try { const p = path.join(ROOT, d); if (fs.statSync(p).isDirectory()) cand.push(p); } catch (e) {}
+    }
+  } catch (e) {}
   const seen = new Set();
   for (const c of cand) {
     const abs = path.resolve(c);
@@ -6597,6 +6601,13 @@ function dirSizeSkip(p, skipPaths) {
   try { walk(p); } catch (e) { return -1; }
   return t;
 }
+// 磁盘剩余空间：statfs 失败（目录被卸载/无权限/盘符消失）时给 -1，不再让整个 /api/disk 500
+function diskSpaceInfo(root) {
+  try {
+    const st = fs.statfsSync(root || process.cwd());
+    return { dFreeGB: +(st.bsize * st.bavail / 1073741824).toFixed(1), dTotalGB: +(st.bsize * st.blocks / 1073741824).toFixed(1) };
+  } catch (e) { return { dFreeGB: -1, dTotalGB: -1 }; }
+}
 // 整包备份体积：只统计普通 .tar.gz 文件，目录/符号链接不混入，单条坏了也只跳过它
 function tarBackupBytes(dir) {
   let t = 0;
@@ -6652,9 +6663,9 @@ function diskReportRaw() {
   items.push({ label: '整合包 mrpack', bytes: mrpSize, dir: mrp || '（根目录下没有 .mrpack）' });
   add('自带 JRE', path.join(ROOT, 'tools'), p => dirSize(p, false));
   const total = items.reduce((t, x) => t + (x.sub ? 0 : Math.max(0, x.bytes)), 0);
-  const st = fs.statfsSync(DISK_ROOT);
+  const ds = diskSpaceInfo(DISK_ROOT);
   return { items: items.sort((a, b) => b.bytes - a.bytes).map(x => ({ ...x, MB: kb(x.bytes) / 1024 })), total,
-    dFreeGB: +(st.bsize * st.bavail / 1073741824).toFixed(1), dTotalGB: +(st.bsize * st.blocks / 1073741824).toFixed(1) };
+    dFreeGB: ds.dFreeGB, dTotalGB: ds.dTotalGB };
 }
 // ---- 备份可用性校验：用 tar -tzf 看里面到底有没有关键文件 ----
 async function verifyBackup(file) {

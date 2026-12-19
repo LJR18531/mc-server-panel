@@ -1430,7 +1430,17 @@ process.on('unhandledRejection', crash);
       for (const k of ['MC_PANEL_SERVER', 'MC_PANEL_BACKUPS', 'MC_PANEL_CLIENT_PACKS', 'MC_PANEL_ASSET_JAR', 'MC_PANEL_HOST',
         'MC_PANEL_HOSTS', 'MC_PANEL_START', 'MC_PANEL_XMX', 'MC_PANEL_PASSWORD_FILE']) delete env8[k];
       const c8 = cp.spawn(process.execPath, [path.join(T8, 'server-panel.js'), '--server', S8], { env: env8, stdio: 'ignore' });
-      await new Promise(r => setTimeout(r, 2600));
+      // 轮询就绪而不是死等 2.6 秒：Windows 上临时目录副本冷启动偶尔被系统扫描拖到 3 秒以上
+      for (let i = 0; i < 40; i++) {
+        await new Promise(r => setTimeout(r, 300));
+        const ready8 = await new Promise(rs => {
+          const q = http.request({ host: '127.0.0.1', port: P8, path: '/api/whoami', method: 'GET', headers: { 'x-panel-token': TK8 } },
+            s => { s.resume(); rs(s.statusCode > 0); });
+          q.setTimeout(1000, () => q.destroy());
+          q.on('error', () => rs(false)); q.end();
+        });
+        if (ready8) break;
+      }
       const call8 = (method, pth, body) => new Promise(rs => {
         const data = body ? JSON.stringify(body) : null;
         const q = http.request({ host: '127.0.0.1', port: P8, path: pth, method,
@@ -4675,6 +4685,20 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       badPriv16.length === 0 && badPub16.length === 0 && cx16.ipv6Bytes('1::2::3') === null && cx16.ipv6Bytes('2001:db8::1').length === 16,
       JSON.stringify({ badPriv: badPriv16, badPub: badPub16 }));
   } catch (e) { ok('直链下载的内网地址拦截补齐 IPv6 映射/兼容/6to4/NAT64/ULA/链路本地等写法，::ffff:7f00:1、::ffff:a9fe:a9fe 这类十六进制映射不再绕过 SSRF 检查，公网 IPv6 仍放行', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+
+  // ---------- 2026-12-19 第十七轮审查：磁盘空间读取失败不再让占用接口 500 ----------
+  try {
+    const vm17 = require('vm');
+    const mk17 = statfsSync => { const c = vm17.createContext({ fs: { statfsSync }, process }); vm17.runInContext(grab5(src, 'diskSpaceInfo'), c); return c; };
+    const cx17ok = mk17(() => ({ bsize: 1024, bavail: 1048576, blocks: 2097152 }));
+    const cx17bad = mk17(() => { throw new Error('ENOENT'); });
+    const d17ok = cx17ok.diskSpaceInfo('C:\\'), d17bad = cx17bad.diskSpaceInfo('missing-disk-root');
+    ok('磁盘占用接口的 statfs 失败（目录卸载/盘符消失/无权限）时返回 -1 而不是抛错让 /api/disk 500；页面如实提示读不到，正常时仍正确换算 GB',
+      d17ok.dFreeGB === 1 && d17ok.dTotalGB === 2 && d17bad.dFreeGB === -1 && d17bad.dTotalGB === -1 &&
+        /diskSpaceInfo\(DISK_ROOT\)/.test(src) && /dFreeGB: ds\.dFreeGB, dTotalGB: ds\.dTotalGB/.test(src) &&
+        page.text.includes('磁盘剩余空间读不到'),
+      JSON.stringify({ ok: d17ok, bad: d17bad }));
+  } catch (e) { ok('磁盘占用接口的 statfs 失败（目录卸载/盘符消失/无权限）时返回 -1 而不是抛错让 /api/disk 500；页面如实提示读不到，正常时仍正确换算 GB', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
 
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
