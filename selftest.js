@@ -4659,6 +4659,23 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       JSON.stringify({ cont: wrap15 && wrap15.container }));
   } catch (e) { ok('容器组件包装项用展开复制而不是 Object.assign：NBT 物品里带 __proto__ 字段不会改掉目标原型或借继承字段冒充物品 id', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
 
+  // ---------- 2026-12-19 第十六轮审查：直链下载的内网地址判定补齐 IPv6 映射/嵌套写法 ----------
+  try {
+    const vm16 = require('vm');
+    const net16 = require('net');
+    const cx16 = vm16.createContext({ net: net16 });
+    vm16.runInContext(grab5(src, 'ipv4Private') + '\n' + grab5(src, 'ipv6Bytes') + '\n' + grab5(src, 'isPrivateAddress'), cx16);
+    const priv16 = ['::ffff:7f00:1', '::ffff:a9fe:a9fe', '::ffff:0a00:0001', '0:0:0:0:0:0:0:1', '::1', '::', '',
+      'fec0::1', 'fd12:3456::1', 'fe80::1%eth0', '64:ff9b::7f00:1', '2002:7f00:0001::', 'ff02::1', '::ffff:10.0.0.1', '::ffff:192.168.1.1',
+      '127.0.0.1', '10.0.0.1', '100.64.0.1', '169.254.169.254', '172.16.0.1', '192.168.1.1', '0.0.0.0', '224.0.0.1'];
+    const pub16 = ['8.8.8.8', '1.1.1.1', '::ffff:8.8.8.8', '2606:4700:4700::1111', '2001:4860:4860::8888', 'garbage'];
+    const badPriv16 = priv16.filter(x => !cx16.isPrivateAddress(x));
+    const badPub16 = pub16.filter(x => cx16.isPrivateAddress(x));
+    ok('直链下载的内网地址拦截补齐 IPv6 映射/兼容/6to4/NAT64/ULA/链路本地等写法，::ffff:7f00:1、::ffff:a9fe:a9fe 这类十六进制映射不再绕过 SSRF 检查，公网 IPv6 仍放行',
+      badPriv16.length === 0 && badPub16.length === 0 && cx16.ipv6Bytes('1::2::3') === null && cx16.ipv6Bytes('2001:db8::1').length === 16,
+      JSON.stringify({ badPriv: badPriv16, badPub: badPub16 }));
+  } catch (e) { ok('直链下载的内网地址拦截补齐 IPv6 映射/兼容/6to4/NAT64/ULA/链路本地等写法，::ffff:7f00:1、::ffff:a9fe:a9fe 这类十六进制映射不再绕过 SSRF 检查，公网 IPv6 仍放行', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

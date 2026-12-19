@@ -5410,22 +5410,55 @@ function streamToFile(req, dest, max) {
     req.pipe(ws);
   });
 }
+function ipv4Private(p) {
+  if (p[0] === 10 || p[0] === 127 || p[0] === 0) return true;
+  if (p[0] === 169 && p[1] === 254) return true;
+  if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+  if (p[0] === 192 && p[1] === 168) return true;
+  if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true;
+  if (p[0] >= 224) return true;
+  return false;
+}
+function ipv6Bytes(ip) {
+  let s = String(ip || '').trim().toLowerCase().split('%')[0];
+  if (!s.includes(':')) return null;
+  const dbl = s.split('::');
+  if (dbl.length > 2) return null;
+  const v4 = arr => {
+    if (!arr.length) return arr;
+    const last = arr[arr.length - 1];
+    if (!net.isIPv4(last)) return arr;
+    const p = last.split('.').map(Number);
+    return arr.slice(0, -1).concat([((p[0] << 8) | p[1]).toString(16), ((p[2] << 8) | p[3]).toString(16)]);
+  };
+  const head = v4(dbl[0] ? dbl[0].split(':') : []);
+  const tail = v4(dbl.length === 2 && dbl[1] ? dbl[1].split(':') : []);
+  if (dbl.length === 1) { if (head.length !== 8) return null; }
+  const missing = 8 - head.length - tail.length;
+  if (dbl.length === 2 ? missing < 1 : missing !== 0) return null;
+  const parts = head.concat(new Array(dbl.length === 2 ? missing : 0).fill('0'), tail);
+  if (parts.length !== 8 || parts.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  const b = [];
+  for (const g of parts) { const v = parseInt(g, 16); b.push(v >> 8, v & 255); }
+  return b;
+}
 function isPrivateAddress(ip) {
-  const v = String(ip || '').replace(/^::ffff:/i, '');
-  if (net.isIPv4(v)) {
-    const p = v.split('.').map(Number);
-    if (p[0] === 10 || p[0] === 127 || p[0] === 0) return true;
-    if (p[0] === 169 && p[1] === 254) return true;
-    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
-    if (p[0] === 192 && p[1] === 168) return true;
-    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true;
-    if (p[0] >= 224) return true;
-    return false;
-  }
-  const s = String(ip || '').toLowerCase();
-  if (s === '::1' || s === '::' || s === '') return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(s)) return true;
-  if (/^fe[89ab][0-9a-f]:/.test(s)) return true;
+  const raw = String(ip || '').trim();
+  if (!raw) return true;
+  if (net.isIPv4(raw)) return ipv4Private(raw.split('.').map(Number));
+  const b = ipv6Bytes(raw);
+  if (!b) return false;
+  if (b.every(x => x === 0)) return true;                               // ::
+  if (b.slice(0, 15).every(x => x === 0) && b[15] === 1) return true;   // ::1
+  if ((b[0] & 0xfe) === 0xfc) return true;                              // ULA fc00::/7
+  if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true;             // link-local fe80::/10
+  if (b[0] === 0xfe && (b[1] & 0xc0) === 0xc0) return true;             // site-local fec0::/10
+  if (b[0] === 0xff) return true;                                       // multicast ff00::/8
+  // IPv4-mapped (::ffff:a.b.c.d / ::ffff:7f00:1) 与 IPv4-compatible (::a.b.c.d) 都要拆出低 32 位再判
+  if (b.slice(0, 10).every(x => x === 0) && ((b[10] === 0xff && b[11] === 0xff) || (b[10] === 0 && b[11] === 0)))
+    return ipv4Private([b[12], b[13], b[14], b[15]]);
+  if (b[0] === 0x20 && b[1] === 0x02) return ipv4Private([b[2], b[3], b[4], b[5]]);   // 6to4 2002::/16 内嵌 IPv4
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b) return ipv4Private([b[12], b[13], b[14], b[15]]); // NAT64
   return false;
 }
 // 从直链取 jar：只收 https、每一跳都重新解析并检查"是不是内网地址"（挡 SSRF / DNS 重绑定），
