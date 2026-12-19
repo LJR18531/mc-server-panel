@@ -2666,7 +2666,7 @@ async function bulkGo(){
   const r=await post('/api/playerbulk',Object.assign({confirm:true},body));
   const txt=(r.results||[]).map(x=>x.name+'  ←  '+String(x.out||'（服务端没回文字）').replace(/\s+/g,' ').slice(0,90)).join('\n')
    +(r.error?'\n\n整批出错：'+r.error:'')+(r.warn?'\n\n'+ico('warn','ic wa')+' '+r.warn:'');
-  toast(r.error?('批量'+(r.label||'')+'出错：'+r.error):(r.warn||'有回文不齐')?('做了，但'+r.warn):('已'+(r.label||'批量操作')+' '+r.targets.length+' 人'),r.error?'err':'ok');
+  toast(r.error?('批量'+(r.label||'')+'出错：'+r.error):r.warn?('做了，但'+r.warn):('已'+(r.label||'批量操作')+' '+(r.targets||[]).length+' 人'),r.error?'err':'ok');
   await loadOnline();
   setRes(txt);
  }catch(e){setRes('执行失败：'+e.message);toast(e.message,'err');}
@@ -5133,7 +5133,7 @@ async function refresh(forceStatus){try{
     h: `CPU <b>${m.cpuPctOfAll}%</b> 单核口径（java 合计 ${m.cpuPct}% · 整机 ${m.systemCpu}% / ${m.cores}核）` } : null,
   // 原来「内存」「可用内存」「系统CPU」是三颗独立胶囊，加上 CPU 那颗里已经写着的合计值 —— 页头 15 颗里有 4 颗在说资源。
   // 合成两颗：java 自己的和系统余量一句说完，整机 CPU 挂到 CPU 那颗的括号里。
-  { k: 'mem', h: m.java ? `内存 <b>${numOr(m.workingSetMB,' MB')}</b> · 系统剩 ${gbOf(m.freeMB)} / ${gbOf(m.osTotalMB,0)}`
+  { k: 'mem', h: m.java ? `内存 <b>${numOr(m.workingSetMB,' MB')}</b> · 系统剩 ${gbOf(m.freeMB??m.osFreeMB)} / ${gbOf(m.osTotalMB,0)}`
     : `可用内存 <b>${gbOf(m.osFreeMB)}</b> / ${gbOf(m.osTotalMB,0)}` },
   m.java ? { k: 'up', h: `运行 <b>${dur(m.uptimeSec)}</b>` } : null,
   { k: 'max', h: `上限 <b>${s.maxPlayers}</b>` },

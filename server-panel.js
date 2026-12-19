@@ -935,7 +935,9 @@ function smtpRead(sock, code) {   // 等一条以 code 终结的应答（多行 
         if (settled) return; settled = true;
         cleanup();
         if (+L.slice(0, 3) !== code) return reject(new Error('SMTP ' + L.slice(0, 3) + ': ' + L.slice(4).slice(0, 120)));
-        return resolve(L);
+        // 整段应答（含所有续行）一起返回：EHLO 的 STARTTLS 能力通常写在续行里（如 250-STARTTLS），
+        // 只返回终结行会让调用方永远看不到它，从而跳过 STARTTLS 降级成明文。
+        return resolve(lines.slice(0, i + 1).join('\n'));
       }
     };
     sock.on('data', on);
@@ -1003,7 +1005,9 @@ async function sendMailSmtp({ to, subject, text }) {
         if (supports && String(s.tls) !== 'off') {
           // 升级：STARTTLS → 220 → 换 TLS 流 → 重新 EHLO → 继续。升级失败就如实报错，不静默降级明文发。
           await smtpCmd(sk, 'STARTTLS', 220);
-          const up = tls.connect(Object.assign({ socket: sk }, tlsOpts), async () => {
+          // 升级时也要带 host/servername：只给 socket 的话 Node 会用 localhost 做证书主机名校验、SNI 也是空的，
+          // 正规证书（发给邮件域名的）会在校验阶段直接失败。
+          const up = tls.connect(Object.assign({ socket: sk, host: s.host, servername: s.host }, tlsOpts), async () => {
             try {
               up.write('EHLO mcpanel\r\n'); await smtpRead(up, 250);
               resolve(await stage(up));
@@ -2146,7 +2150,7 @@ function posixConst(name, dflt) {
 function posixClkTck() { if (!POSIX_HZ) POSIX_HZ = posixConst('CLK_TCK', 100); return POSIX_HZ; }
 function posixPageSize() { if (!POSIX_PAGE) POSIX_PAGE = posixConst('PAGESIZE', 4096); return POSIX_PAGE; }
 function sampleMetricsPosix() {
-  const j = { java: false, systemCpu: sysCpu, cores: CORES, at: Date.now(), osFreeMB: Math.round(os.freemem() / 1048576), osTotalMB: Math.round(os.totalmem() / 1048576), diskFreeGB: diskFreeGB(DISK_ROOT) };
+  const j = { java: false, systemCpu: sysCpu, cores: CORES, at: Date.now(), osFreeMB: Math.round(os.freemem() / 1048576), osTotalMB: Math.round(os.totalmem() / 1048576), diskFreeGB: diskFreeGB(DISK_ROOT), online: onlineCount, onlineAt };
   try {
     const ps = cp.execFileSync('ps', ['-eo', 'pid,args'],
       { encoding: 'utf8', maxBuffer: 4e6, timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -2224,12 +2228,15 @@ function sampleMetrics() {
     });
 }
 setInterval(sampleSysCpu, 4000);
-sampleMetrics();
 // 只要有一个面板页开着（哪怕被游戏挡在后台），后台轮询就继续跑；页面关掉后最多 3 分钟自动静默。
 // 页面每 30 秒发一次心跳，关页面时立刻上报 —— 浏览器会把后台标签页的定时器拖到一分钟一次，
 // 所以窗口给到 3 分钟，否则你边玩游戏边瞄面板时会看到数据是死的。
+// 注意：这两个声明必须在 sampleMetrics() 第一次调用之前 —— 非 Windows 分支是同步跑完再排下一次的，
+// 声明晚于首次调用会在 panelWatched() 处撞上 const 的暂时性死区（ReferenceError 被外层 catch 吞掉，
+// 首轮指标直接丢失、30 秒后才补采）。
 let LASTVISIT = 0;
 const panelWatched = () => Date.now() - LASTVISIT < 180000;
+sampleMetrics();
 setInterval(() => {
   if (!panelWatched()) return;
   refreshRegistered(); refreshOnlineCount(); autoPruneSnapshots();
@@ -7078,7 +7085,7 @@ async function buildReport() {
     L.push('  java 内存 ' + (M.workingSetMB || jp.memMB || '?') + ' MB（堆上限 8G）· java CPU 折单核 ' +
       (M.cpuPct !== undefined ? Math.round((M.cpuPct / cores) * 10) / 10 : '?') + '%（整机 ' + (M.systemCpu !== undefined ? Math.round(M.systemCpu) : '?') +
       '% / ' + cores + ' 核）· 线程 ' + (M.threads || '?') + ' · 已跑 ' + (M.uptimeSec ? dur(M.uptimeSec * 1000) : '?') +
-      ' · 系统空闲 ' + (M.freeMB ? Math.round(M.freeMB / 102.4) / 10 : '?') + ' G · 磁盘剩 ' + diskFreeGB(DISK_ROOT) + ' G');
+      ' · 系统空闲 ' + (M.freeMB || M.osFreeMB ? Math.round((M.freeMB || M.osFreeMB) / 102.4) / 10 : '?') + ' G · 磁盘剩 ' + diskFreeGB(DISK_ROOT) + ' G');
   }
   const cc = feed.counts || {};
   L.push('  今天（近 24 小时日志）：登录 ' + (cc.登录 || 0) + ' 次 · 说话 ' + (cc.说话 || 0) + ' · 死亡 ' + (cc.死亡 || 0) +

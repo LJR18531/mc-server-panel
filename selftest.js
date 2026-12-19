@@ -3474,14 +3474,14 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     const sockS = new (require('events'))();
     let gotS = 'pending';
     const pS = cxs.smtpRead(sockS, 250).then(v => { gotS = v; }, e => { gotS = 'ERR:' + e.message; });
-    sockS.emit('data', '250-mock.example\r\n');
+    sockS.emit('data', '250-mock.example\r\n250-STARTTLS\r\n');
     await new Promise(r => setTimeout(r, 25));
     const earlyS = gotS !== 'pending';
     sockS.emit('data', '250-AUTH LOGIN\r\n250 OK\r\n');
     await pS;
-    ok('SMTP 多行应答被 TCP 拆包时不会提前 resolve（250- 续行要等到 250 空格的终结行）',
-      !earlyS && gotS === '250 OK', '第一包后=' + (earlyS ? '提前返回 ' + gotS : '继续等待') + ' · 终值=' + gotS);
-  } catch (e) { ok('SMTP 多行应答被 TCP 拆包时不会提前 resolve（250- 续行要等到 250 空格的终结行）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+    ok('SMTP 多行应答被 TCP 拆包时不会提前 resolve（250- 续行要等到 250 空格的终结行），且返回整段应答供 EHLO 查能力',
+      !earlyS && gotS === '250-mock.example\n250-STARTTLS\n250-AUTH LOGIN\n250 OK', '第一包后=' + (earlyS ? '提前返回 ' + gotS : '继续等待') + ' · 终值=' + JSON.stringify(gotS));
+  } catch (e) { ok('SMTP 多行应答被 TCP 拆包时不会提前 resolve（250- 续行要等到 250 空格的终结行），且返回整段应答供 EHLO 查能力', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
   try {
     const ZLt = require('./zip-lite.js'), zlibT = require('zlib');
     const tz = name => path.join(os.tmpdir(), 'mcpanel-selftest-' + process.pid + '-' + name);
@@ -3537,6 +3537,39 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       sockL.listenerCount('data') === 0 && sockL.listenerCount('error') === 0,
       'data=' + sockL.listenerCount('data') + ' error=' + sockL.listenerCount('error'));
   } catch (e) { ok('smtpRead 收尾会摘掉自己的 data/error 监听器（一封邮件多条命令不会在同一根 socket 上叠监听器）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  // ---------- 2026-12-19 第三轮审查：STARTTLS 识别/主机名、非 Windows 首轮采样、内存显示、批量回执文案 ----------
+  try {
+    const vmS = require('vm');
+    const iS = src.indexOf('function smtpRead(');
+    let dS = 0, jS = src.indexOf('{', iS), eS = -1;
+    for (let k = jS; k < src.length; k++) { if (src[k] === '{') dS++; else if (src[k] === '}') { dS--; if (!dS) { eS = k + 1; break; } } }
+    const cxs = { setTimeout, clearTimeout };
+    vmS.runInContext(src.slice(iS, eS), vmS.createContext(cxs));
+    const sockE = new (require('events'))();
+    const pE = cxs.smtpRead(sockE, 250);
+    sockE.emit('data', '250-mail.example\r\n250-SIZE 1024\r\n250-STARTTLS\r\n250 AUTH LOGIN\r\n');
+    const ehloE = await pE;
+    ok('SMTP EHLO 多行应答里 STARTTLS 不在最后一行也能被识别（以前只返回终结行，587 永远升不了 TLS）',
+      String(ehloE || '').includes('STARTTLS') && /const supports = String\(ehlo \|\| ''\)\.includes\('STARTTLS'\)/.test(src),
+      'ehlo=' + JSON.stringify(String(ehloE).slice(0, 120)));
+  } catch (e) { ok('SMTP EHLO 多行应答里 STARTTLS 不在最后一行也能被识别（以前只返回终结行，587 永远升不了 TLS）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  ok('SMTP STARTTLS 升级时给 tls.connect 传 host/servername（否则证书按 localhost 校验且不发 SNI）',
+    /tls\.connect\(Object\.assign\(\{ socket: sk, host: s\.host, servername: s\.host \}, tlsOpts\)/.test(src),
+    'socket 升级必须带 servername');
+  {
+    const pwDecl = src.indexOf('const panelWatched =');
+    const firstCall = src.indexOf('\nsampleMetrics();');
+    ok('panelWatched 在首次 sampleMetrics() 之前声明（非 Windows 首轮同步采样不再撞暂时性死区丢指标）',
+      pwDecl > 0 && firstCall > 0 && pwDecl < firstCall,
+      'panelWatched 在 ' + pwDecl + ' · 首次调用在 ' + firstCall);
+  }
+  ok('Linux/macOS 有 java 时内存胶囊与巡检报告回退读 osFreeMB，历史采样也记录在线人数',
+    page.text.includes('gbOf(m.freeMB??m.osFreeMB)') && src.includes('M.freeMB || M.osFreeMB') &&
+      src.includes('diskFreeGB(DISK_ROOT), online: onlineCount, onlineAt };'),
+    'ui=' + page.text.includes('gbOf(m.freeMB??m.osFreeMB)') + ' · report=' + src.includes('M.freeMB || M.osFreeMB') + ' · posixOnline=' + src.includes('online: onlineCount, onlineAt };'));
+  ok('在线批量操作成功回执不再恒显「做了，但…」（无 warn 时显示已操作人数）',
+    page.text.includes(":r.warn?('做了，但'+r.warn):('已'+(r.label||'批量操作')+' '+(r.targets||[]).length+' 人')"),
+    "旧写法 (r.warn||'有回文不齐') 恒真，成功也走「做了，但」分支");
   try {
     const vmP = require('vm');
     const iS = src.indexOf('function safeConfigPath(');

@@ -42,6 +42,15 @@
 - 物品库构建读取 assets index 时直接用 `e.hash` 拼路径：缺字段会 TypeError，被改成 `../..` 还能把路径带出 `objects/` 目录；现在只接受 40 位十六进制 hash。
 - 自检新增 7 条断言（隐式 TLS 读 220、smtpRead 监听器清理、deflate 空条目、safeConfigPath 链接拦截、gzip 头、下载写流清理、assets hash 校验），共 584 项。
 
+### 第三轮审查修复（2026-12-19）
+- `smtpRead` 只返回应答的终结行：EHLO 多行应答里 `STARTTLS` 通常写在续行（`250-STARTTLS`），终结行是 `250 AUTH LOGIN`，导致 587 端口的 STARTTLS 能力永远识别不到，邮件全程走明文（服务端强制 TLS 时直接 530 失败）。现在返回整段应答（含所有续行），`supports` 判断才能生效。
+- STARTTLS 升级调用 `tls.connect({ socket: sk, ... })` 时没带 `host` / `servername`：证书主机名校验按 localhost 做、SNI 也为空，正规邮件服务器证书会在校验阶段失败。现在补上 `host: s.host, servername: s.host`。
+- 非 Windows 平台启动时 `sampleMetrics()` 在 `const panelWatched` 声明之前就被同步调用（`sampleMetricsPosix()` 末尾要算 `panelWatched()`），撞上暂时性死区抛 ReferenceError 被外层 catch 吞掉：首轮指标整份丢失，且要等 30 秒才补采。把 `LASTVISIT` / `panelWatched` 声明移到首次调用之前。
+- Linux/macOS 上 java 运行时，`/api/metrics` 只有 `osFreeMB` 没有 `freeMB`：总览内存胶囊显示 `系统剩 — / 16 GB`，巡检报告「系统空闲」显示 `?`。现在两处都回退读 `osFreeMB`。
+- 非 Windows 的指标样本没带 `online` / `onlineAt`，历史曲线里的在线人数在 Linux/macOS 上永远是 0；现在和 Windows 分支一样写入当前在线人数。
+- 在线页批量操作（踢出/传送/改模式）成功时 toast 文案写成了 `(r.warn||'有回文不齐') ? ...`，括号恒为真，成功也显示「做了，但」（后面什么都没有）；现在无 warn 时正常显示「已<操作> N 人」。
+- 自检新增 5 条断言（EHLO 续行含 STARTTLS、升级带 servername、panelWatched 声明顺序、非 Windows 内存与在线采样、批量成功回执文案），共 589 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。
