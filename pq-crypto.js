@@ -206,6 +206,12 @@ function writeAllSync(fd, buf) {
   }
 }
 
+// 临时文件必须每次唯一：同一进程里两个并发加密/解密同一 dest 时，固定 `.tmp-<pid>` 会撞名，
+// 后一个 openSync('wx') 抛 EEXIST 后 catch 还会把前一个正在写的临时文件删掉。
+function tmpSibling(dest) {
+  return dest + '.tmp-' + process.pid + '-' + crypto.randomBytes(6).toString('hex');
+}
+
 // Streaming file envelope: "PQENC1\n<base64url JSON header>\n<ciphertext><16-byte tag>"
 async function sealFile(src, dest, publicPem) {
   const caps = capabilities();
@@ -223,7 +229,7 @@ async function sealFile(src, dest, publicPem) {
   const line = Buffer.from('PQENC1\n' + b64u(Buffer.from(JSON.stringify(header), 'utf8')) + '\n', 'utf8');
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(AAD);
-  const tmp = dest + '.tmp-' + process.pid;
+  const tmp = tmpSibling(dest);
   try {
     const out = fs.openSync(tmp, 'wx');
     try {
@@ -266,6 +272,8 @@ function readHeader(file) {
 async function openFile(src, dest, privateKey) {
   const meta = readHeader(src);
   const h = meta.header;
+  const wantSize = Number(h.size);
+  if (!Number.isInteger(wantSize) || wantSize < 0) throw new Error('后量子文件头 size 不合法');
   const tagAt = meta.size - 16;
   if (tagAt < meta.bodyStart) throw new Error('后量子文件没有认证标签');
   const tag = Buffer.alloc(16);
@@ -277,7 +285,7 @@ async function openFile(src, dest, privateKey) {
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, unb64u(h.iv));
   decipher.setAAD(AAD);
   decipher.setAuthTag(tag);
-  const tmp = dest + '.tmp-' + process.pid;
+  const tmp = tmpSibling(dest);
   try {
     const out = fs.openSync(tmp, 'wx');
     try {
@@ -293,7 +301,7 @@ async function openFile(src, dest, privateKey) {
       const fin = decipher.final();
       if (fin.length) writeAllSync(out, fin);
     } finally { fs.closeSync(out); }
-    if (Number(h.size) >= 0 && fs.statSync(tmp).size !== Number(h.size)) throw new Error('解密后大小和文件头不一致');
+    if (fs.statSync(tmp).size !== wantSize) throw new Error('解密后大小和文件头不一致');
     fs.renameSync(tmp, dest);
     return { header: h, bytes: fs.statSync(dest).size };
   } catch (e) {

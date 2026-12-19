@@ -3185,7 +3185,7 @@ async function loadHist(){try{const h=await api('/api/prophistory');
 async function showDiff(id){try{const d=await post('/api/prophistory',{diff:id});
  $('difftxt').style.display='block';$('difftxt').innerHTML=hl('=== '+id+(d.note?'  改动项：'+d.note:'')+' ===\n'+d.text);}catch(e){toast(e.message,'err');}}
 async function restoreCfg(id){if(!confirm('把 server.properties 回滚到\n\n'+id+'\n\n这一刻的内容？\n当前设置会先自动存一份，所以滚错了还能再滚回来。需要重启的项要重启才生效。'))return;
- try{const r=await post('/api/prophistory',{restore:id});if(r&&r.error)return toast(r.error,'err');toast(r.note||'已回滚','ok');loadHist();loadCfg();refresh(true);try{loadFileHist();}catch(e){}}catch(e){toast(e.message,'err');}}
+ try{const r=await post('/api/prophistory',{restore:id,confirm:true});if(r&&r.error)return toast(r.error,'err');toast(r.note||'已回滚','ok');loadHist();loadCfg();refresh(true);try{loadFileHist();}catch(e){}}catch(e){toast(e.message,'err');}}
 
 // ---------- 预生成与世界 ----------
 async function loadGen(){
@@ -3216,7 +3216,7 @@ const loadWd=async()=>{try{const r=await api('/api/watchdog');
 async function bk(k,el){
  if(k==='prune'&&!confirm('清理旧快照并回收磁盘？\n\n只保留最新 6 份 FastBack 快照，其余的 git ref 会被删掉，然后跑 git gc + git lfs prune 真正腾出磁盘。\n被删掉的快照回不来（tar.gz 那份不受影响）。'))return;
  if(el)busyBtn(el,k==='zip'?'正在打包整包…':'正在处理…',true);
- try{const r=await post('/api/backup',{kind:k});$('bkout').style.display='block';
+ try{const r=await post('/api/backup',k==='prune'?{kind:k,confirm:true}:{kind:k});$('bkout').style.display='block';
  $('bkout').innerHTML=hl((r.out||r.error||'ok')+(r.warn?'\n注意：'+r.warn:''));
  if(r.error)toast('没触发：'+String(r.error).slice(0,60),'err');
  else{toast(r.warn?'已触发，但有警告：'+String(r.warn).slice(0,80):'已触发',r.warn?'warn':'ok');setTimeout(loadBack,k==='zip'?45000:5000);}}catch(e){toast(e.message,'err');} finally{if(el)busyBtn(el,null,false);}}

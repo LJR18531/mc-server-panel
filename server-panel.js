@@ -1086,8 +1086,21 @@ function writeProps(patch) {
     if (lim && v !== '' && (!/^\d+$/.test(v) || +v < lim[0] || +v > lim[1]))
       throw Object.assign(new Error(k + ' 要是 ' + lim[0] + '–' + lim[1] + ' 的整数（现在是「' + v.slice(0, 20) + '」）'), { badRequest: true });
   }
+  // PROPS 为空/相对路径说明还没找到服务端目录：以前会在面板目录里凭空建一个 server.properties。
+  if (!path.isAbsolute(String(PROPS))) {
+    throw Object.assign(new Error('还没找到服务端目录，不能改 server.properties（先在「设置」页指定服务端目录）'), { badRequest: true });
+  }
   const before = readProps();
-  let lines = fs.readFileSync(PROPS, 'utf8').split(/\r?\n/);
+  // 干净的服务端目录可能还没有 server.properties（只有 level.dat 也能被认成服务端目录）；
+  // 以前这里直接 readFileSync 抛 ENOENT → 500，新建/加固/轮换 RCON 全都做不了。文件不存在就按空内容新建。
+  let raw = '';
+  try { raw = fs.readFileSync(PROPS, 'utf8'); }
+  catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    if (!fs.existsSync(path.dirname(PROPS))) throw Object.assign(new Error('服务端目录不存在，不能创建 server.properties'), { badRequest: true });
+  }
+  // 第一行带 BOM 时原逻辑匹配不上该键，会保留旧行再在末尾追加同名新行（同名键重复）。
+  let lines = raw === '' ? [] : raw.replace(/^\uFEFF/, '').split(/\r?\n/);
   const seen = new Set();
   lines = lines.map(l => {
     const m = l.match(/^([A-Za-z0-9_.-]+)=(.*)$/);
@@ -1119,6 +1132,11 @@ const FILE_HIST_DIR = path.join(__dirname, 'file-history');
 const FILE_HIST_MAX = 60;
 const FILE_HIST_MAX_BYTES = 16 * 1024 * 1024;
 const FILE_HIST_ID_RE = /^[0-9][0-9a-zA-ZT.\-]{7,39}$/;
+const PROP_HIST_ID_RE = /^[0-9][0-9a-zA-ZT.\-]{7,39}$/;
+function fileHistPathOk(p) {
+  return typeof p === 'string' && p.length > 0 && p.length <= 400 && !p.includes('\0')
+    && !path.isAbsolute(p) && !p.split(/[\\/]/).includes('..');
+}
 function propsDiff(a, b) {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   const out = [];
@@ -1157,27 +1175,34 @@ function propsHistory() {
   const out = [];
   try {
     for (const f of fs.readdirSync(HIST_DIR).filter(x => x.endsWith('.json'))) {
+      // 快照编号一律取自文件名，并校验与 JSON 里的 id 一致：损坏/被改过的 JSON 不能借
+      // id 里的 ../ 或非字符串值把目录外的 .properties 列成"历史快照"。
+      const id = f.replace(/\.json$/, '');
+      if (!PROP_HIST_ID_RE.test(id) || id.includes('..')) continue;
       const j = json(path.join(HIST_DIR, f), null);
-      if (!j) continue;
+      if (!j || String(j.id) !== id) continue;
       // 真实 IP 的 Paper/Velocity 配置也走 backupConfigText 存在这个目录里，但它们没有 .properties 正文
       // （正文是 .paper-global.yml / .velocity.toml）。以前这里把所有 JSON 都当 server.properties 快照，
       // 设置页会列出几行点「看整份/回到这一刻」永远 404 的假记录。
-      const propFile = path.join(HIST_DIR, j.id + '.properties');
+      const propFile = path.join(HIST_DIR, id + '.properties');
       if (!fs.existsSync(propFile)) continue;
       let size = 0;
       try { size = fs.statSync(propFile).size; } catch (e) {}
-      out.push({ id: j.id, at: j.at, note: j.note, bytes: size });
+      out.push({ id, at: j.at, note: j.note, bytes: size });
     }
   } catch (e) { return []; }
   return out.sort((a, b) => b.at - a.at);
 }
-function restoreProps(id) {
+function restoreProps(id, confirm) {
   // 只允许 "2026-10-04T07-35-27-284-34ac" 这种形状：首位必须是数字、不含任何斜杠、不含冒号，
   // 再显式排除 ".." —— 防目录穿越（多写一条不要钱的规则，别指望字符类碰巧挡住）
   const sid0 = String(id);
-  if (!/^[0-9][0-9a-zA-ZT.\-]{7,39}$/.test(sid0) || sid0.includes('..')) return { error: '快照编号不合法' };
-  const f = path.join(HIST_DIR, id + '.properties');
+  if (!PROP_HIST_ID_RE.test(sid0) || sid0.includes('..')) return { error: '快照编号不合法' };
+  const f = path.join(HIST_DIR, sid0 + '.properties');
   if (!fs.existsSync(f)) return { error: '找不到这个快照' };
+  // 路由会传 b.confirm === true；没带 confirm 时先给预览，别让脚本/curl 空 POST 直接把线上配置覆盖掉。
+  // 直接调用（undefined）保持回滚行为，便于内部与旧单测使用。
+  if (confirm === false) return { dryRun: true, id: sid0, note: '会把 server.properties 回滚到这个快照；回滚前会先自动留底一份当前配置。确认后再带 confirm:true 发一次（需要重启的项要重启才生效）。' };
   const cur = readProps();
   const want = fs.readFileSync(f, 'utf8');          // 先读进内存，再打回滚前的自动备份
   // 历史快照里的 secret/mask 键是打码过的（不落明文到磁盘）。回滚前把"当前线上真实值"回填进去，
@@ -1198,6 +1223,8 @@ function restoreProps(id) {
     wantText = re.test(wantText) ? wantText.replace(re, () => k + '=' + cur[k]) : wantText + '\r\n' + k + '=' + cur[k];
   }
   const sid = snapshotProps('（回滚 ' + id + ' 之前自动留的底）');
+  // 留底是回滚的安全绳：写不进 config-history 就不覆盖线上配置（和 restoreConfigFile 一致）。
+  if (!sid) return { error: '回滚前自动留底失败，已中止（panel/config-history 不可写？）' };
   fs.writeFileSync(PROPS, wantText.replace(/\r?\n/g, '\r\n'));
   lockFile(PROPS);
   memoClear();
@@ -1228,7 +1255,9 @@ function fileHistPrune() {
   for (const f of names) {
     const id = f.replace(/\.json$/, '');
     const j = json(path.join(FILE_HIST_DIR, f), null);
-    if (!j || !j.id || !j.path || !FILE_HIST_ID_RE.test(String(j.id))) { fileHistDel(id); continue; }
+    // 文件名才是快照编号：JSON 里的 id 必须与之一致（损坏/错位记录若保留旧逻辑，
+    // 后面 fileHistDel(String(j.id)) 可能删掉另一个正常快照的文件）。
+    if (!j || !j.id || String(j.id) !== id || !FILE_HIST_ID_RE.test(id) || id.includes('..') || !fileHistPathOk(j.path)) { fileHistDel(id); continue; }
     if (!fs.existsSync(path.join(FILE_HIST_DIR, id + '.txt'))) { fileHistDel(id); continue; }
     recs.push(j);
   }
@@ -1270,11 +1299,13 @@ function fileHistoryList(rel) {
   try { names = fs.readdirSync(FILE_HIST_DIR).filter(f => f.endsWith('.json')); } catch (e) { return { items: [], dir: path.relative(ROOT, FILE_HIST_DIR) }; }
   const items = [];
   for (const f of names) {
+    const id = f.replace(/\.json$/, '');
+    if (!FILE_HIST_ID_RE.test(id) || id.includes('..')) continue;
     const j = json(path.join(FILE_HIST_DIR, f), null);
-    if (!j || !j.id || !j.path) continue;
+    if (!j || String(j.id) !== id || !fileHistPathOk(j.path)) continue;
     if (rel && j.path !== rel) continue;
-    if (!fs.existsSync(path.join(FILE_HIST_DIR, j.id + '.txt'))) continue;
-    items.push({ id: j.id, path: j.path, at: +j.at || 0, bytes: +j.bytes || 0, note: String(j.note || '') });
+    if (!fs.existsSync(path.join(FILE_HIST_DIR, id + '.txt'))) continue;
+    items.push({ id, path: j.path, at: +j.at || 0, bytes: +j.bytes || 0, note: String(j.note || '') });
   }
   return { items: items.sort((a, b) => b.at - a.at), dir: path.relative(ROOT, FILE_HIST_DIR) };
 }
@@ -3843,6 +3874,12 @@ function snapshotRefs() {
   for (const r of snapshotRepos()) all = all.concat(r.refs);
   return all;
 }
+// 保留上限按"每个世界仓库"算：多世界服各 4 份合计 8 份时，每个仓库都还没超 6，
+// 不能拿总数去触发自动清理/安全告警（界面和 gitPrune 都是每个世界保留 6 份）。
+function snapReposOver(repos, keep) {
+  const k = keep == null ? 6 : keep;
+  return (Array.isArray(repos) ? repos : []).filter(r => r && Array.isArray(r.refs) && r.refs.length > k);
+}
 function snapshots() {
   // 多世界时 snapshotRefs() 是按仓库顺序拼接的，跨世界并不有序；不排序的话
   // "最近快照"/lastSnapshot 只会拿到最后一个世界的最后一条，而不是全局最新。
@@ -4011,12 +4048,15 @@ async function backupZipNowInner() {
 let pruneInfo = { last: '', at: 0 };
 // FastBack 的保留策略要在 prune 时才生效，而它自己不会定时 prune —— 面板来补这一步
 async function autoPruneSnapshots() {
-  const sn = cachedSnapshots();
-  if (sn.length <= 6) return;
+  const repos = snapshotRepos();
+  const over = snapReposOver(repos, 6);
+  if (!over.length) return;
   if (Date.now() - pruneInfo.at < 120000) return;
   try {
-    pruneInfo = { last: '清理前 ' + sn.length + ' 份 -> ' + await gitPrune(6), at: Date.now() };
-    audit('panel', '自动清理快照（原 ' + sn.length + ' 份）');
+    const total = repos.reduce((n, r) => n + ((r && r.refs) || []).length, 0);
+    const who = over.map(r => r.label + ' ' + r.refs.length + ' 份').join('、');
+    pruneInfo = { last: '清理前 ' + total + ' 份（超限世界：' + who + '） -> ' + await gitPrune(6), at: Date.now() };
+    audit('panel', '自动清理快照（原 ' + total + ' 份；超限世界：' + who + '）');
     memoClear();
   } catch (e) { pruneInfo = { last: '自动清理失败：' + e.message, at: Date.now() }; }
 }
@@ -6830,7 +6870,9 @@ function securityChecks() {
   const add = (level, title, detail, fix, patch, needRestart, extra) =>
     out.push(Object.assign({ level, title, detail, fix: fix || '', patch: patch || null, needRestart: !!needRestart }, extra || {}));
   const ops = json(path.join(SERVER_DIR, 'ops.json'), []).map(o => o.name);
-  const sn = cachedSnapshots();
+  const reposSn = snapshotRepos();
+  const overSn = snapReposOver(reposSn, 6);
+  const snTotal = reposSn.reduce((n, r) => n + ((r && r.refs) || []).length, 0);
 
   if (p['white-list'] !== 'true')
     add('high', '白名单未开启', '任何知道地址的人都能连上（进服后还有登录密码挡，但少一道闸）。',
@@ -6879,8 +6921,9 @@ function securityChecks() {
     add('low', '出生点保护为 0', '任何人都能改出生点附近地形。', '设为 16', { 'spawn-protection': '16' }, false);
   if (+p['max-players'] > 20)
     add('low', '最大人数设成了 ' + p['max-players'], '原版默认是 20 人；调大通常是误配，也会放大被扫描和挤占资源的风险。', '改回 20', { 'max-players': '20' }, false);
-  if (sn.length > 6)
-    add('mid', 'FastBack 快照 ' + sn.length + ' 份，超过 6', '保留策略没生效，磁盘会一直涨。', '去「备份」页点清理旧快照', null, false);
+  if (overSn.length)
+    add('mid', 'FastBack 快照超过每个世界上限 6 份：' + overSn.map(r => (r.label || '世界') + ' ' + r.refs.length + ' 份').join('、'),
+      '保留策略按每个世界保留 6 份执行；现在共 ' + snTotal + ' 份，有世界超限，磁盘会一直涨。', '去「备份」页点清理旧快照', null, false);
   const df = diskFreeGB(DISK_ROOT);
   if (df >= 0 && df < 10) add('high', '服务端所在盘只剩 ' + df + ' GB', '世界和备份都写在服务端目录所在的盘（' + DISK_ROOT + '），写满会直接损坏存档。', '清理备份目录或换盘', null, false);
   // BlockHistory 的 SQLite 是唯一一个"只涨不缩"的文件：mod 自己没有任何清库指令，出厂 removeOlderThanDays=0 就是永不清理。
@@ -7128,7 +7171,7 @@ async function buildReport() {
     const m = raw.match(/(\d{4})-(\d{2})-(\d{2})[_ ](\d{2})[:.-](\d{2})[:.-](\d{2})/);
     return m ? m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6] : (raw || '（无）');
   };
-  L.push('  FastBack 快照 ' + sn.length + ' 份 · tar.gz ' + cachedZipBackups().length + ' 份（保留上限 6）· BlockHistory ' + sz.bhMB + ' MB');
+  L.push('  FastBack 快照 ' + sn.length + ' 份 · tar.gz ' + cachedZipBackups().length + ' 份（FastBack 每个世界保留 6 份、tar.gz 保留 6 份）· BlockHistory ' + sz.bhMB + ' MB');
   L.push('  最近快照：' + (sn.length ? fmtSnap(sn[sn.length - 1]) : '（无）') +
     ' · 最近一次备份校验：' + (DRILL_LAST.at ? (DRILL_LAST.ok ? '通过' : '失败') + '（' + new Date(DRILL_LAST.at).toLocaleString('zh-CN', { hour12: false }) + '）' : '还没跑过'));
   L.push('');
@@ -9813,7 +9856,7 @@ WantedBy=multi-user.target
     if (u.pathname === '/api/prophistory') {
       if (req.method === 'POST') {
         const b = await readBody(req);
-        if (b.restore) { const r = restoreProps(String(b.restore)); return send(r.error ? 400 : 200, r); }
+        if (b.restore) { const r = restoreProps(String(b.restore), b.confirm === true); return send(r.error ? 400 : 200, r); }
         if (b.diff) {
           const id = String(b.diff).replace(/[^\w.-]/g, '');
           if (!id || id.includes('..')) return send(400, { error: '快照编号不合法' });
@@ -10219,7 +10262,7 @@ WantedBy=multi-user.target
           note: ignored.length ? '这些密钥键不能在设置页改，请到「安全」页用轮换按钮：' + ignored.join('、')
             : '没有可写入的改动' });
         writeProps(patch);
-        audit('panel', '改配置 ' + (keys.map(k => k + '=' + patch[k]).join(' ') || '（无有效改动）'));
+        audit('panel', '改配置 ' + (keys.map(k => k + '=' + (isMaskKey(k) ? PW_MASK : patch[k])).join(' ') || '（无有效改动）'));
         return send(200, { ok: true, changed: keys.length, ignored,
           note: '标了需重启的项要重启才生效' + (ignored.length ? '；以下密钥键没有写入：' + ignored.join('、') : '') });
       }
@@ -10741,6 +10784,8 @@ WantedBy=multi-user.target
         return send(200, { out });
       }
       if (b.kind === 'prune') {
+        if (b.confirm !== true) return send(200, { dryRun: true,
+          note: '会只保留每个世界最新 6 份 FastBack 快照，删掉的 git ref 回不来（tar.gz 备份不受影响）；确认后再带 confirm:true 发一次。' });
         const out = await gitPrune(6);
         audit('panel', '备份 prune（清 FastBack 旧快照 + gc）');
         // gitPrune 用返回文案表示失败（找不到 git / 没仓库 / update-ref 失败），不能一律回 200 已触发。

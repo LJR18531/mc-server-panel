@@ -600,12 +600,14 @@ function versionMatchesRuntime(version, runtime, loaders) {
 
 function curseforgeFileMatchesRuntime(file, runtime, kind) {
   if (!file) return false;
-  const gameVersions = Array.isArray(file.gameVersions) ? file.gameVersions : [];
-  if (runtime.mc && gameVersions.length && !gameVersions.includes(runtime.mc)) return false;
+  const gameVersions = Array.isArray(file.gameVersions) ? file.gameVersions.map((v) => String(v)) : [];
+  // When the runtime game version is known, a file with missing/empty gameVersions is not
+  // evidence of compatibility: fail closed, same as Modrinth's versionMatchesRuntime.
+  if (runtime.mc && !gameVersions.includes(runtime.mc)) return false;
 
   const label = curseforgeLoaderLabel(runtime.kind);
-  if (normalizeKind(kind, runtime.kind) === 'mod' && label && gameVersions.length) {
-    const hasLoader = gameVersions.some((v) => String(v).toLowerCase() === label.toLowerCase());
+  if (normalizeKind(kind, runtime.kind) === 'mod' && label) {
+    const hasLoader = gameVersions.some((v) => v.toLowerCase() === label.toLowerCase());
     if (!hasLoader) return false;
   }
   return true;
@@ -952,29 +954,49 @@ async function resolveCurseForge(args) {
 
   const kind = normalizeKind(args.kind, args.runtime.kind);
   const loaderType = curseforgeLoaderType(args.runtime, kind);
-  const params = new URLSearchParams();
-  if (isSafeVersion(args.runtime.mc)) params.set('gameVersion', args.runtime.mc);
-  if (loaderType) params.set('modLoaderType', String(loaderType));
-  params.set('pageSize', '20');
-  params.set('index', '0');
+  const PAGE_SIZE = 50, MAX_PAGES = 4;
+  const baseParams = () => {
+    const params = new URLSearchParams();
+    if (isSafeVersion(args.runtime.mc)) params.set('gameVersion', args.runtime.mc);
+    if (loaderType) params.set('modLoaderType', String(loaderType));
+    params.set('pageSize', String(PAGE_SIZE));
+    return params;
+  };
 
-  const filesRes = await requestJson(
-    CURSEFORGE_API + '/mods/' + projectId + '/files?' + params.toString(),
-    { 'x-api-key': key }
-  );
-  if (!filesRes.ok) {
-    return resolveFailure('curseforge', projectId, filesRes, {
+  // One page is not enough: CurseForge does not filter by loader for plugin projects, and
+  // a popular project can have dozens of newer files for other MC versions/loaders. Walk up
+  // to MAX_PAGES newest pages until a compatible file shows up; stop as soon as one does.
+  let pageIndex = 0, allFiles = [], files = [], filesStatus = 0, filesError = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const params = baseParams();
+    params.set('index', String(pageIndex));
+    const filesRes = await requestJson(
+      CURSEFORGE_API + '/mods/' + projectId + '/files?' + params.toString(),
+      { 'x-api-key': key }
+    );
+    if (!filesRes.ok) {
+      filesError = filesRes;
+      break;
+    }
+    filesStatus = filesRes.status;
+    const responseBody = filesRes.json && typeof filesRes.json === 'object' ? filesRes.json : {};
+    const pageFiles = Array.isArray(responseBody.data) ? responseBody.data : [];
+    allFiles = allFiles.concat(pageFiles);
+    files = allFiles
+      .filter((file) => curseforgeFileMatchesRuntime(file, args.runtime, kind))
+      .sort((a, b) => dateValue(b.fileDate) - dateValue(a.fileDate));
+    if (files.length) break;
+    const total = Number(responseBody.pagination && responseBody.pagination.totalCount);
+    if (!pageFiles.length || !Number.isFinite(total) || pageIndex + pageFiles.length >= total) break;
+    pageIndex += pageFiles.length;
+  }
+  if (!files.length && filesError) {
+    return resolveFailure('curseforge', projectId, filesError, {
       configured: true,
       slug: project.slug || null,
       title: project.name || null,
     });
   }
-
-  const responseBody = filesRes.json && typeof filesRes.json === 'object' ? filesRes.json : {};
-  const allFiles = Array.isArray(responseBody.data) ? responseBody.data : [];
-  const files = allFiles
-    .filter((file) => curseforgeFileMatchesRuntime(file, args.runtime, kind))
-    .sort((a, b) => dateValue(b.fileDate) - dateValue(a.fileDate));
 
   if (!files.length) {
     return {
@@ -984,7 +1006,7 @@ async function resolveCurseForge(args) {
       slug: project.slug || null,
       title: project.name || null,
       configured: true,
-      status: filesRes.status,
+      status: filesStatus,
       error: 'No compatible file found for ' + describeRuntime(args.runtime, kind),
       note: allFiles.length
         ? 'CurseForge returned files, but none matched the requested gameVersion/loader.'

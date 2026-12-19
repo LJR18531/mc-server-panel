@@ -76,7 +76,7 @@ async function req(opts, body) {
 function once(opts, body) {
   return new Promise(resolve => {
     const t0 = Date.now();
-    const r = http.request({ host: HOST, port: PORT, path: opts.path, method: opts.method || 'GET',
+    const r = http.request({ host: HOST, port: PORT, path: opts.path, method: opts.method || 'GET', agent: false,
       headers: Object.assign({ Host: HOST + ':' + PORT }, opts.headers || {}) }, res => {
       let size = 0; const chunks = [];
       res.on('data', c => { size += c.length; if (!opts.headersOnly) chunks.push(c); });
@@ -3777,7 +3777,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       json: (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } },
       lockFile() {}, memoClear() {}, audit() {},
     };
-    const maskDef5 = (src.match(/^const maskDiff = .*$/m) || [''])[0];
+    const maskDef5 = (src.match(/^const maskDiff = .*$/m) || [''])[0] + '\n' + (src.match(/^const PROP_HIST_ID_RE = .*$/m) || [''])[0];
     vm5.runInContext(maskDef5 + '\n' + ['parsePropsText', 'readProps', 'propsDiff', 'redactPropsText', 'snapshotProps', 'restoreProps'].map(n => grab5(src, n)).join('\n'), vm5.createContext(cx5));
     const res5 = cx5.restoreProps(sid5);
     const after5 = fs.readFileSync(tp5, 'utf8');
@@ -3822,6 +3822,190 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       mp5at > 0 && mp5.includes("'改回 20'") && mp5.includes("'max-players': '20'") && !mp5.includes('10 人') && !mp5.includes("'max-players': '10'"),
       mp5.slice(0, 180));
   }
+
+  // ---------- 2026-12-19 第六轮审查：CurseForge 兼容性/翻页 · 配置审计脱敏 · 新建 properties · 多世界快照 · 历史校验 · 回滚/清理确认 · PQ 临时文件 ----------
+  try {
+    const vm6 = require('vm');
+    const mmSrc6 = fs.readFileSync(path.join(__dirname, 'modmarket.js'), 'utf8');
+    const mmCx6 = vm6.createContext({ module: { exports: {} }, exports: {}, require, URLSearchParams: require('url').URLSearchParams, console, Buffer, process, setTimeout, clearTimeout, URL });
+    vm6.runInContext(mmSrc6, mmCx6);
+    const cfm6 = mmCx6.curseforgeFileMatchesRuntime;
+    ok('CurseForge 文件兼容性判断不再把缺失/空 gameVersions 当成匹配任意版本/加载器（与 Modrinth versionMatchesRuntime 一样 fail closed）',
+      typeof cfm6 === 'function' &&
+        cfm6({ gameVersions: [] }, { kind: 'forge', mc: '1.20.1' }, 'mod') === false &&
+        cfm6({}, { kind: 'forge', mc: '1.20.1' }, 'mod') === false &&
+        cfm6({ gameVersions: [] }, { kind: 'paper', mc: '1.20.1' }, 'plugin') === false &&
+        cfm6({ gameVersions: ['1.20.1', 'Forge'] }, { kind: 'forge', mc: '1.20.1' }, 'mod') === true &&
+        cfm6({ gameVersions: ['1.20.1'] }, { kind: 'paper', mc: '1.20.1' }, 'plugin') === true,
+      'gameVersions 缺失或为空时必须当作不兼容，不能推荐给任意服务端');
+  } catch (e) { ok('CurseForge 文件兼容性判断不再把缺失/空 gameVersions 当成匹配任意版本/加载器（与 Modrinth versionMatchesRuntime 一样 fail closed）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm6 = require('vm');
+    const mmCx6 = vm6.createContext({ module: { exports: {} }, exports: {}, require, URLSearchParams: require('url').URLSearchParams, console, Buffer, process, setTimeout, clearTimeout, URL });
+    vm6.runInContext(fs.readFileSync(path.join(__dirname, 'modmarket.js'), 'utf8'), mmCx6);
+    const reqs6 = [];
+    mmCx6.requestJson = async (url) => {
+      const u6 = new URL(url);
+      reqs6.push({ path: u6.pathname, pageSize: u6.searchParams.get('pageSize'), index: u6.searchParams.get('index') });
+      if (/\/mods\/123$/.test(u6.pathname)) return { ok: true, status: 200, json: { data: { id: 123, slug: 'demo', name: 'Demo', summary: '', links: { websiteUrl: 'https://example.test/demo' }, logo: {} } } };
+      const ps6 = Number(u6.searchParams.get('pageSize') || 20), idx6 = Number(u6.searchParams.get('index') || 0);
+      if (idx6 === 0) {
+        const arr6 = Array.from({ length: ps6 }, (_, i) => ({ id: 100 + i, fileName: 'old-' + i + '.jar', displayName: 'old', fileDate: '2025-01-01', gameVersions: ['1.19.2', 'Forge'], fileLength: 10, downloadUrl: 'https://example.test/o.jar', hashes: [] }));
+        return { ok: true, status: 200, json: { data: arr6, pagination: { index: 0, pageSize: ps6, totalCount: 60 } } };
+      }
+      return { ok: true, status: 200, json: { data: [{ id: 900, fileName: 'demo-2.0.jar', displayName: '2.0', fileDate: '2026-01-01', gameVersions: ['1.20.1', 'Forge'], fileLength: 100, downloadUrl: 'https://example.test/demo.jar', hashes: [{ algo: 1, value: 'a'.repeat(40) }], dependencies: [] }], pagination: { index: 50, pageSize: 50, totalCount: 60 } } };
+    };
+    const r6cf = await mmCx6.resolve({ source: 'curseforge', projectId: '123', kind: 'mod', runtime: { kind: 'forge', mc: '1.20.1' }, apiKey: 'k' });
+    const fr6 = reqs6.filter(x => /\/files$/.test(x.path));
+    ok('CurseForge resolve 不再只看第一页 20 条：第一页无兼容文件时会继续翻页（pageSize=50，最多 4 页）找到兼容旧文件',
+      r6cf && r6cf.ok === true && r6cf.file && r6cf.file.name === 'demo-2.0.jar' &&
+        fr6.length === 2 && fr6[0].pageSize === '50' && fr6[0].index === '0' && fr6[1].pageSize === '50' && fr6[1].index === '50',
+      JSON.stringify({ ok: r6cf && r6cf.ok, file: r6cf && r6cf.file && r6cf.file.name, err: r6cf && r6cf.error, reqs: fr6 }));
+  } catch (e) { ok('CurseForge resolve 不再只看第一页 20 条：第一页无兼容文件时会继续翻页（pageSize=50，最多 4 页）找到兼容旧文件', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  {
+    const cfg6 = src.slice(src.indexOf("u.pathname === '/api/config'"), src.indexOf("u.pathname === '/api/files'"));
+    ok('POST /api/config 的审计记录给 level-seed 等打码键脱敏，不再把世界种子明文写进 audit.log',
+      /isMaskKey\(k\) \? PW_MASK : patch\[k\]/.test(cfg6) && !/keys\.map\(k => k \+ '=' \+ patch\[k\]\)/.test(cfg6),
+      cfg6.slice(cfg6.indexOf('audit('), cfg6.indexOf('audit(') + 140));
+  }
+  try {
+    const vm6 = require('vm');
+    const base6w = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-wp6-'));
+    let w6 = null, w6err = '';
+    try {
+      const mk6w = (props6, hist6) => ({
+        fs, crypto, path, PROPS: props6, HIST_DIR: hist6, __dirname: base6w,
+        PW_MASK: '__MASK__', DISPLAY_MASK_KEYS: ['rcon.password', 'level-seed'], SECRET_KEYS: ['rcon.password'],
+        isMaskKey: k => ['rcon.password', 'level-seed'].includes(String(k || '')),
+        json: (p6, d6) => { try { return JSON.parse(fs.readFileSync(p6, 'utf8')); } catch (e) { return d6; } },
+        lockFile() {}, memoClear() {}, audit() {},
+      });
+      const head6 = (src.match(/^const maskDiff = .*$/m) || [''])[0] + '\n' + (src.match(/^const INT_LIMITS = .*$/m) || [''])[0] + '\n' + (src.match(/^const hasOwn = .*$/m) || [''])[0];
+      const fns6 = ['parsePropsText', 'readProps', 'propsDiff', 'redactPropsText', 'snapshotProps', 'writeProps'].map(n => grab5(src, n)).join('\n');
+      const mk6 = cx6 => vm6.runInContext(head6 + '\n' + fns6, vm6.createContext(cx6));
+      const tp6a = path.join(base6w, 'new-missing.properties'), th6a = path.join(base6w, 'hist');
+      const c6a = mk6w(tp6a, th6a); mk6(c6a);
+      c6a.writeProps({ 'max-players': '20' });
+      const txt6a = fs.readFileSync(tp6a, 'utf8').replace(/\r/g, '');
+      const tp6b = path.join(base6w, 'bom.properties'), th6b = path.join(base6w, 'hist-bom');
+      fs.writeFileSync(tp6b, '\uFEFFmotd=hi\r\nmax-players=10\r\n');
+      const c6b = mk6w(tp6b, th6b); mk6(c6b);
+      c6b.writeProps({ motd: 'yo' });
+      const raw6b = fs.readFileSync(tp6b, 'utf8');
+      const relName6 = 'no-such-props-' + process.pid + '.properties';
+      const c6c = mk6w(relName6, path.join(base6w, 'hist-rel')); mk6(c6c);
+      let relBad6 = false;
+      try { c6c.writeProps({ motd: 'x' }); } catch (e) { relBad6 = !!e.badRequest; }
+      const relExists6 = fs.existsSync(relName6);
+      if (relExists6) { try { fs.unlinkSync(relName6); } catch (e) {} }
+      w6 = { txt: txt6a, hasBom: raw6b.charCodeAt(0) === 0xFEFF, motdLines: (raw6b.match(/^motd=/gm) || []).length, first: raw6b.split(/\r?\n/)[0], relBad: relBad6, relExists: relExists6 };
+    } finally { try { fs.rmSync(base6w, { recursive: true, force: true }); } catch (e) {} }
+    ok('writeProps 能在 server.properties 缺失时新建它、先剥首行 BOM 再改（不再留重复键），且没有服务端目录（相对 PROPS）时拒绝写',
+      !!w6 && w6.txt.includes('max-players=20') && w6.hasBom === false && w6.motdLines === 1 && w6.first === 'motd=yo' && w6.relBad === true && w6.relExists === false,
+      w6err || JSON.stringify(w6));
+  } catch (e) { ok('writeProps 能在 server.properties 缺失时新建它、先剥首行 BOM 再改（不再留重复键），且没有服务端目录（相对 PROPS）时拒绝写', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm6 = require('vm');
+    const cx6s = vm6.createContext({});
+    vm6.runInContext(src.slice(src.indexOf('function snapReposOver('), src.indexOf('function snapshots()')), cx6s);
+    const f6s = cx6s.snapReposOver;
+    const s6a = f6s([{ label: 'world', refs: [1, 2, 3, 4] }, { label: 'world_nether', refs: [1, 2, 3, 4] }], 6).length;
+    const s6b = f6s([{ label: 'world', refs: Array(7).fill(0) }, { label: 'nether', refs: [1] }, null], 6).map(x => x.label).join(',');
+    ok('多世界 FastBack 保留上限按每个世界仓库 6 份判断：各 4 份合计 8 份不再误触发自动清理和安全告警',
+      s6a === 0 && s6b === 'world' && /const over = snapReposOver\(repos, 6\);/.test(src) && /const overSn = snapReposOver\(reposSn, 6\);/.test(src) &&
+        !/if \(sn\.length <= 6\) return;/.test(src) && !/if \(sn\.length > 6\)/.test(src),
+      'two4=' + s6a + ' one7=' + s6b);
+  } catch (e) { ok('多世界 FastBack 保留上限按每个世界仓库 6 份判断：各 4 份合计 8 份不再误触发自动清理和安全告警', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm6 = require('vm');
+    const base6h = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-ph6-'));
+    let ids6 = null;
+    try {
+      const hist6 = path.join(base6h, 'hist'); fs.mkdirSync(hist6);
+      fs.writeFileSync(path.join(base6h, 'escape.properties'), 'x=1\n');
+      fs.writeFileSync(path.join(hist6, 'evil.json'), JSON.stringify({ id: '../escape', at: 5, note: 'bad' }));
+      const good6 = '2026-12-19T01-02-03-000-abcd';
+      fs.writeFileSync(path.join(hist6, good6 + '.json'), JSON.stringify({ id: good6, at: 10, note: 'ok' }));
+      fs.writeFileSync(path.join(hist6, good6 + '.properties'), 'motd=hi\n');
+      const cx6h = vm6.createContext({ fs, path, HIST_DIR: hist6, PROP_HIST_ID_RE: /^[0-9][0-9a-zA-ZT.\-]{7,39}$/,
+        json: (p6, d6) => { try { return JSON.parse(fs.readFileSync(p6, 'utf8')); } catch (e) { return d6; } } });
+      vm6.runInContext((src.match(/^const PROP_HIST_ID_RE = .*$/m) || [''])[0] + '\n' + grab5(src, 'propsHistory'), cx6h);
+      ids6 = cx6h.propsHistory().map(x => x.id);
+    } finally { try { fs.rmSync(base6h, { recursive: true, force: true }); } catch (e) {} }
+    ok('propsHistory 只认文件名形状合法且与 JSON 内 id 一致的快照，损坏 JSON 的 ../ id 不再把目录外 .properties 列成历史记录',
+      !!ids6 && ids6.length === 1 && ids6[0] === '2026-12-19T01-02-03-000-abcd',
+      'ids=' + JSON.stringify(ids6));
+  } catch (e) { ok('propsHistory 只认文件名形状合法且与 JSON 内 id 一致的快照，损坏 JSON 的 ../ id 不再把目录外 .properties 列成历史记录', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm6 = require('vm');
+    const base6p = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-fhp6-'));
+    let pr6 = null;
+    try {
+      const hd6 = path.join(base6p, 'hist'); fs.mkdirSync(hd6);
+      const good6 = '2026-12-19T01-02-03-000-aaaa', bad6 = '2026-12-19T01-02-04-000-bbbb';
+      fs.writeFileSync(path.join(hd6, good6 + '.json'), JSON.stringify({ id: good6, at: 10, path: 'config/a.yml', bytes: 3, note: '' }));
+      fs.writeFileSync(path.join(hd6, good6 + '.txt'), 'a=1');
+      fs.writeFileSync(path.join(hd6, bad6 + '.json'), JSON.stringify({ id: good6, at: 11, path: 'config/b.yml', bytes: 3, note: '' }));
+      fs.writeFileSync(path.join(hd6, bad6 + '.txt'), 'b=2');
+      const cx6p = vm6.createContext({ fs, path, FILE_HIST_DIR: hd6, FILE_HIST_ID_RE: /^[0-9][0-9a-zA-ZT.\-]{7,39}$/, FILE_HIST_MAX: 60, FILE_HIST_MAX_BYTES: 16 * 1024 * 1024,
+        json: (p6, d6) => { try { return JSON.parse(fs.readFileSync(p6, 'utf8')); } catch (e) { return d6; } } });
+      const defs6p = (src.match(/^const FILE_HIST_ID_RE = .*$/m) || [''])[0] + '\n' + ['fileHistPathOk', 'fileHistDel', 'fileHistPrune'].map(n => grab5(src, n)).join('\n');
+      vm6.runInContext(defs6p, cx6p);
+      cx6p.fileHistPrune();
+      pr6 = { goodLeft: fs.existsSync(path.join(hd6, good6 + '.json')), badLeft: fs.existsSync(path.join(hd6, bad6 + '.json')) };
+    } finally { try { fs.rmSync(base6p, { recursive: true, force: true }); } catch (e) {} }
+    ok('文件历史清理/列表校验文件名 id 与 JSON id 一致并拦截非法相对路径，错位记录的 id 不再删到别的正常快照',
+      !!pr6 && pr6.goodLeft === true && pr6.badLeft === false &&
+        (src.match(/String\(j\.id\) !== id/g) || []).length >= 3 && (src.match(/fileHistPathOk\(j\.path\)/g) || []).length >= 2,
+      JSON.stringify(pr6) + ' idChecks=' + (src.match(/String\(j\.id\) !== id/g) || []).length);
+  } catch (e) { ok('文件历史清理/列表校验文件名 id 与 JSON id 一致并拦截非法相对路径，错位记录的 id 不再删到别的正常快照', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm6 = require('vm');
+    const base6r = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-rc6-'));
+    let rc6 = null;
+    try {
+      const tp6r = path.join(base6r, 'server.properties'), th6r = path.join(base6r, 'hist'); fs.mkdirSync(th6r);
+      fs.writeFileSync(tp6r, 'motd=hi\nmax-players=20\n');
+      const sid6r = '2026-12-19T01-02-03-000-abc6';
+      fs.writeFileSync(path.join(th6r, sid6r + '.properties'), 'motd=old\n');
+      fs.writeFileSync(path.join(th6r, sid6r + '.json'), JSON.stringify({ id: sid6r, at: 1, note: 't', diff: null }));
+      const cx6r = vm6.createContext({ fs, crypto, path, PROPS: tp6r, HIST_DIR: th6r, PW_MASK: '__MASK__', DISPLAY_MASK_KEYS: ['rcon.password', 'level-seed'], SECRET_KEYS: ['rcon.password'],
+        PROP_HIST_ID_RE: /^[0-9][0-9a-zA-ZT.\-]{7,39}$/, isMaskKey: k => ['rcon.password', 'level-seed'].includes(String(k || '')),
+        json: (p6, d6) => { try { return JSON.parse(fs.readFileSync(p6, 'utf8')); } catch (e) { return d6; } }, lockFile() {}, memoClear() {}, audit() {} });
+      const md6r = (src.match(/^const maskDiff = .*$/m) || [''])[0] + '\n' + (src.match(/^const PROP_HIST_ID_RE = .*$/m) || [''])[0];
+      vm6.runInContext(md6r + '\n' + ['parsePropsText', 'readProps', 'propsDiff', 'redactPropsText', 'snapshotProps', 'restoreProps'].map(n => grab5(src, n)).join('\n'), cx6r);
+      const dry6 = cx6r.restoreProps(sid6r, false);
+      const afterDry6 = fs.readFileSync(tp6r, 'utf8');
+      const real6 = cx6r.restoreProps(sid6r);
+      const afterReal6 = fs.readFileSync(tp6r, 'utf8');
+      const ui6 = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+      rc6 = { dry: !!(dry6 && dry6.dryRun === true), afterDryHi: afterDry6.includes('motd=hi'), realOk: !!(real6 && real6.ok), afterRealOld: afterReal6.includes('motd=old'),
+        routeGuard: /restoreProps\(String\(b\.restore\), b\.confirm === true\)/.test(src) && /post\('\/api\/prophistory',\{restore:id,confirm:true\}\)/.test(ui6) };
+    } finally { try { fs.rmSync(base6r, { recursive: true, force: true }); } catch (e) {} }
+    ok('POST /api/prophistory 回滚加服务端 confirm:true 闸（没带只返回 dryRun 不覆盖配置），页面确认后才带 confirm:true 发第二次',
+      !!rc6 && rc6.dry === true && rc6.afterDryHi === true && rc6.realOk === true && rc6.afterRealOld === true && rc6.routeGuard === true,
+      JSON.stringify(rc6));
+  } catch (e) { ok('POST /api/prophistory 回滚加服务端 confirm:true 闸（没带只返回 dryRun 不覆盖配置），页面确认后才带 confirm:true 发第二次', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  {
+    const prune6 = src.slice(src.indexOf("if (b.kind === 'prune')"), src.indexOf("if (b.kind === 'zip')"));
+    const ui6b = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+    ok('POST /api/backup prune 加服务端 confirm:true 闸（空 POST 不再直接删旧快照），页面确认后才带 confirm:true 发',
+      /b\.confirm !== true/.test(prune6) && /dryRun: true/.test(prune6) && /k==='prune'\?\{kind:k,confirm:true\}:\{kind:k\}/.test(ui6b),
+      prune6.slice(0, 160));
+  }
+  try {
+    const vm6 = require('vm');
+    const pqSrc6 = fs.readFileSync(path.join(__dirname, 'pq-crypto.js'), 'utf8');
+    const cx6q = vm6.createContext({ crypto, process });
+    vm6.runInContext(grab5(pqSrc6, 'tmpSibling'), cx6q);
+    const ta6 = cx6q.tmpSibling('x/y.bin'), tb6 = cx6q.tmpSibling('x/y.bin');
+    ok('pq-crypto 加密/解密临时文件按进程+随机后缀唯一命名（并发不再撞 EEXIST/误删对方临时文件），并严格校验文件头 size 为整数',
+      typeof cx6q.tmpSibling === 'function' && ta6 !== tb6 && /^x\/y\.bin\.tmp-\d+-[0-9a-f]{12}$/.test(ta6) &&
+        /function tmpSibling\(dest\)/.test(pqSrc6) && (pqSrc6.match(/const tmp = tmpSibling\(dest\);/g) || []).length >= 2 &&
+        !/const tmp = dest \+ '\.tmp-' \+ process\.pid;/.test(pqSrc6) &&
+        /Number\.isInteger\(wantSize\)/.test(pqSrc6) && !/Number\(h\.size\) >= 0 &&/.test(pqSrc6) && /fs\.statSync\(tmp\)\.size !== wantSize/.test(pqSrc6),
+      'a=' + ta6 + ' b=' + tb6);
+  } catch (e) { ok('pq-crypto 加密/解密临时文件按进程+随机后缀唯一命名（并发不再撞 EEXIST/误删对方临时文件），并严格校验文件头 size 为整数', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
@@ -5667,7 +5851,8 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     /if \(!snapshot\) return send\(500, \{ error: '改动前的快照没存下来/.test(src) &&
       /if \(st\.size > 2e6\) return send\(413/.test(src) &&
       /abs === path\.resolve\(PROPS\)/.test(src) &&
-      /const propFile = path\.join\(HIST_DIR, j\.id \+ '\.properties'\);\s*if \(!fs\.existsSync\(propFile\)\) continue;/.test(src),
+      /const propFile = path\.join\(HIST_DIR, id \+ '\.properties'\);\s*if \(!fs\.existsSync\(propFile\)\) continue;/.test(src) &&
+      /if \(!PROP_HIST_ID_RE\.test\(id\) \|\| id\.includes\('\.\.'\)\) continue;/.test(src),
     '快照失败不写盘 + >2MB 413 + 顶层 server.properties 才打码 + 配置历史不再列出 Paper 备份');
   const fhGet = await req({ path: '/api/filehistory', headers: A, timeout: 20000 });
   const fhJ = jsonOf(fhGet) || {};
@@ -5850,15 +6035,33 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       for (const k of ['MC_PANEL_TOKEN', 'MC_PANEL_SERVER', 'MC_PANEL_BACKUPS', 'MC_PANEL_CLIENT_PACKS', 'MC_PANEL_ASSET_JAR',
         'MC_PANEL_HOST', 'MC_PANEL_HOSTS', 'MC_PANEL_START', 'MC_PANEL_XMX', 'MC_PANEL_PASSWORD', 'MC_PANEL_PASSWORD_FILE']) delete env13[k];
       c13 = cp.spawn(process.execPath, [path.join(T13, 'server-panel.js'), '--port', String(P13), '--server', S13], { env: env13, stdio: 'ignore' });
-      await new Promise(r => setTimeout(r, 2500));
-      const TK13 = fs.readFileSync(path.join(T13, 'panel.token'), 'utf8').trim();
+      let TK13 = '';
       const call13 = (method, pth, body) => new Promise(rs => {
         const data = body === undefined ? null : JSON.stringify(body);
         const q = http.request({ host: '127.0.0.1', port: P13, path: pth, method,
           headers: Object.assign({ 'x-panel-token': TK13, 'Host': '127.0.0.1:' + P13 }, data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
           s => { let b = ''; s.on('data', d => { b += d; }); s.on('end', () => { let j = {}; try { j = JSON.parse(b); } catch (e) {} rs({ status: s.statusCode, j, text: b }); }); });
-        q.on('error', e => rs({ status: 0, j: { error: e.message }, text: String(e.message) })); if (data) q.write(data); q.end();
+        q.on('error', e => rs({ status: 0, j: { error: e.message }, text: String(e.message) }));
+        q.setTimeout(5000, () => { q.destroy(); rs({ status: 0, j: { error: 'timeout' }, text: 'timeout' }); });
+        if (data) q.write(data); q.end();
       });
+      // 临时实例要读完整份 server-panel.js 才 listen；新拷进 temp 的文件冷启动可能被系统扫描拖慢数秒到十几秒，
+      // 固定 2.5 秒等待会偶发把“还没监听”误判成接口失败。改成等 /api/status 真回 200 再开测。
+      let ready13 = false;
+      const readyDeadline13 = Date.now() + 45000;
+      while (Date.now() < readyDeadline13) {
+        if (c13.exitCode !== null) throw new Error('临时实例提前退出（exit=' + c13.exitCode + '）');
+        const tokPath13 = path.join(T13, 'panel.token');
+        if (fs.existsSync(tokPath13)) {
+          TK13 = fs.readFileSync(tokPath13, 'utf8').trim();
+          if (TK13) {
+            const probe13 = await call13('GET', '/api/status');
+            if (probe13.status === 200) { ready13 = true; break; }
+          }
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!ready13) throw new Error('临时实例 45 秒内没起来（端口 ' + P13 + '）');
       const pg = await call13('GET', '/');
       const st = await call13('GET', '/api/status');
       const op = await call13('GET', '/api/ops');
