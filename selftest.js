@@ -4575,6 +4575,48 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       '检查崩溃列表分析按钮的内联参数转义');
   } catch (e) { ok('崩溃报告「分析」按钮改用 jslit 拼文件名，不再把 encodeURIComponent 塞进单引号 JS 串（带撇号/特殊字符的文件名不会截断 onclick）', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
+  // ---------- 2026-12-19 第十四轮审查：备份列表与日志清单过滤非普通文件、逐条容错 ----------
+  {
+    const tmp14b = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-zip14-'));
+    try {
+      const vm14 = require('vm');
+      const good14 = 'world-20261219-120000.tar.gz';
+      fs.writeFileSync(path.join(tmp14b, good14), 'tar-data');
+      fs.writeFileSync(path.join(tmp14b, good14 + '.json'), '\uFEFF{"worlds":[{"label":"world"}]}');
+      fs.mkdirSync(path.join(tmp14b, 'world-dir.tar.gz'));
+      fs.writeFileSync(path.join(tmp14b, 'notes.txt'), 'x');
+      const cx14b = vm14.createContext({ fs, path, BACKUP_DIR: tmp14b });
+      vm14.runInContext(grab5(src, 'zipBackups'), cx14b);
+      const zb14 = cx14b.zipBackups();
+      ok('整包备份列表只认备份目录里的普通 world-*.tar.gz 文件：同名目录/无关文件不混进列表，带 BOM 的随包清单仍能读出世界名，单个坏条目不会让整份列表变空',
+        zb14.length === 1 && zb14[0].file === good14 && zb14[0].size === 8 &&
+          Array.isArray(zb14[0].worlds) && zb14[0].worlds.length === 1 && zb14[0].worlds[0] === 'world' &&
+          /fs\.lstatSync\(p\)/.test(grab5(src, 'zipBackups')) && /st\.isFile\(\)/.test(grab5(src, 'zipBackups')),
+        JSON.stringify({ n: zb14.length, files: zb14.map(x => x.file), worlds: zb14[0] && zb14[0].worlds }));
+    } catch (e) { ok('整包备份列表只认备份目录里的普通 world-*.tar.gz 文件：同名目录/无关文件不混进列表，带 BOM 的随包清单仍能读出世界名，单个坏条目不会让整份列表变空', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp14b, { recursive: true, force: true }); } catch (e) {}
+  }
+  {
+    const tmp14l = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-logf14-'));
+    try {
+      const vm14 = require('vm');
+      const ld14 = path.join(tmp14l, 'logs'); fs.mkdirSync(ld14, { recursive: true });
+      fs.writeFileSync(path.join(ld14, 'latest.log'), 'live');
+      fs.writeFileSync(path.join(ld14, '2026-12-19-1.log.gz'), 'gz');
+      fs.mkdirSync(path.join(ld14, '2026-12-19-2.log.gz'));
+      fs.writeFileSync(path.join(ld14, 'debug.log'), 'skip');
+      const cx14l = vm14.createContext({ fs, path, SERVER_DIR: tmp14l });
+      vm14.runInContext(grab5(src, 'logFiles'), cx14l);
+      const lf14 = cx14l.logFiles(30).map(x => path.basename(x.p));
+      const logSrc14 = grab5(src, 'logFiles');
+      ok('日志归档清单只收普通 .log.gz 文件：同名的目录/符号链接不混进清单，单个 stat 失败也不会中断后面的日志扫描（latest.log 仍保留缺文件时的旧行为）',
+        lf14.length === 2 && lf14[0] === '2026-12-19-1.log.gz' && lf14[1] === 'latest.log' &&
+          /fs\.lstatSync\(p\)/.test(logSrc14) && /if \(e && e\.code !== 'ENOENT'\) continue;/.test(logSrc14),
+        JSON.stringify(lf14));
+    } catch (e) { ok('日志归档清单只收普通 .log.gz 文件：同名的目录/符号链接不混进清单，单个 stat 失败也不会中断后面的日志扫描（latest.log 仍保留缺文件时的旧行为）', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp14l, { recursive: true, force: true }); } catch (e) {}
+  }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

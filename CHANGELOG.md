@@ -3,135 +3,21 @@
 ## 0.9beta — 2026-12-18
 
 ### Bug 修复
-- 在线模式（online-mode=true）下，正版玩家的 v4 UUID 会被当作孤儿假人，批量清理可能删除真人存档。现在只处理面板登记过 UUID、存在站桩档案或本次手动生成过的名字。
-- usercache.json、usernamecache.json、通知、告警、备份清单等文件带 UTF-8 BOM 时读取为空，导致缓存、假人识别和恢复判断出错。
-- server.properties 带 BOM 时第一行（常见为 online-mode、enable-rcon）被忽略，面板会误判正版模式和 RCON 状态。
-- 新世界或空世界小于 1 MB 时，整包备份被当成坏包删除；多父目录世界备份恢复后容易全部平铺到服务器根目录。改为校验 tar 内的 level.dat，并按清单记录每个世界原来的父目录。
-- 备份演练会接受带 ../ 或绝对路径的归档条目，存在写出目标目录的风险；并发整包备份的第二个请求也可能返回成功。
-- RCON 未开启、端口写错或服务端未运行时，喊话、协助、封 IP、假人、密码等接口返回 500。现在统一返回 409 和 rconDown 标记，并先检查 enable-rcon、rcon.password、rcon.port。
-- 合法 JSON 但结构错误的名单文件（如 ops.json={}、数组中出现 null）会让 /api/status 每 4 秒返回一次 500，首页白屏。现在按调用方期望返回空数组或空对象，并记录到 JSON_BAD。
-- /api/banip 的 action 只判断是否为 pardon，拼错成 pradon 会执行 ban-ip。现在只接受 ban 和 pardon。
-- /api/jobs 的 cmds 传入字符串时会被当成空任务保存；数组里的 null 或对象也会被拼成指令。现在只接受字符串数组。
-- banned-players.json 读不出来时，清理过期任务会把自动解封任务一起删掉。现在保留任务并返回 409。
-- 只更新通知模板或 SMTP 的 secure 字段，会清掉已有的 webhook 地址或 SMTP 主机、账号、密码。现在按合并后的配置判断是否清空，只改请求里出现的字段。
-- 首页标题直接拼进 HTML 和 JS 字符串，可注入标签，写入 $& 时还会被 String.replace 展开；现在分别做 HTML 实体和 JS 字符串转义。
-- 定时重启任务在 stop 发出后立刻记为成功，真正的启动失败没有进入任务记录；任务“立刻跑”与调度器也可能同时执行。
-- 轮转日志按字符串排序，日期后缀 -10 会排在 -2 前面；时间窗口的 span 按单边计算，实际范围是请求值的两倍。
-- 事件角标把面板自己的后台 list 轮询算作未读；内存 memo 过期条目不清理，长时间运行后持续增长。
-- 轮询失败的资产重建状态不会重试；停服时首页显示首次配置提示；ops.json 损坏时页面显示“没有管理员”。
-- 服务端未开 RCON 时，备份 prune/fastback、部分配置写入和自更新令牌接口会报成功或只依赖页面 confirm()。现在服务端同样检查布尔 confirm。
-
-### 审查修复（2026-12-19）
-- `/api/changepw` 的"连续输错 8 次锁 10 分钟"以前只写在报错文案里、没有真的拦请求：锁定期间带正确旧密码仍能直接换掉。现在与 `/api/login` 共用同一道锁（锁定中返回 429），换成功会清掉该来源的失败计数。
-- "明文显示"关闭时，登录密码打码用的是全文第一次出现的同形数字替换：玩家名里恰好含这串数字（如 Steve123 / 密码 123）时名字被打码、密码反而原样露出来。现在只打码 `has <分数>` 里的分数。
-- 回滚 server.properties 快照时，回填当前 RCON 密码 / 世界种子用的是字符串替换，值里含 `$&`、`$'` 这类序列会被 String.replace 当成替换模式展开。改为函数返回，原样回填。
-- SMTP 多行应答（如 EHLO）被 TCP 拆包时，smtpRead 拿到第一段 `250-xxx` 续行就提前 resolve，同包后半段的 STARTTLS 能力看不到。现在逐行只认 `250 ` 终结行，并清掉超时定时器。
-- zip-lite 读 zip64 扩展字段按固定下标取值：大小正常、只有局部头偏移是 0xFFFFFFFF 的条目（>4GB 整合包常见）会取空，条目直接报"局部头损坏"。改为只对溢出的字段按规范顺序依次消费。
-- zip-lite 解压只信中央目录声明的 it.uncomp：声明 10 字节、实际解出 64MB 的压缩炸弹照样撑爆内存。现在 inflateRawSync 带 maxOutputLength 上限，并在分配前核对 comp 不越过文件末尾。
-- 后量子加密文件解密 0 字节明文时，读流拿到 start > end 直接抛 ERR_OUT_OF_RANGE，空文件还原失败。现在空密文跳过读流。
-- 上传到 mod-staging 超限或中断时没有销毁写流，Windows 上句柄未关导致 unlink 静默失败、半个 .part 留在盘里。现在先销毁写流、close 后再删。
-- 自检新增 5 条断言（换密码锁、替换串、SMTP 拆包、zip64 偏移、压缩炸弹），共 577 项。
-
-### 第二轮审查修复（2026-12-19）
-- SMTP 隐式 TLS（`secure:"ssl"` 或 465 端口）连上后从不读服务端的 220 问候、也不发 EHLO，`stage()` 直接发 AUTH/MAIL，`smtpRead` 等 334/250 却先读到 220，走 465 的邮箱永远报 `SMTP 220: ...`。现在先读 220、发 EHLO，再开始发信。
-- `smtpRead` 收尾时没有摘掉自己挂的 `error` 监听器，一封邮件七八条命令会在同一根 socket 上叠一串监听器，现在成功/失败/超时都会清理干净。
-- zip-lite 读"用 deflate 存、压缩数据 0 字节"的空文件条目（部分打包器会这么写）时，`inflateRawSync(空)` 抛 `Z_BUF_ERROR: unexpected end of file`，条目变成读不出；现在直接返回空内容。
-- `safeConfigPath` 以前只要 `realpathSync` 抛错就放行：`config/` 下一个指向目录外的**悬空符号链接**或目录 junction，新建配置时会顺着它把文件写到盘上任意位置。现在已存在的按真实路径判，新建的按父目录真实路径判（无 `config/` 目录时保持老规则）。
-- `/api/itemmeta` 的 gzip 压缩失败回退明文分支没摘掉 `Content-Encoding: gzip` 头，浏览器会把明文当 gzip 解压失败。
-- 直链下载（`fetchUrlToFile`）失败时与上一轮修过的上传同病：立刻 `unlink` 而写流句柄还没关，Windows 上删除静默失败、暂存区留下半个文件；现在先销毁写流、等 `close` 再删。
-- 物品库构建读取 assets index 时直接用 `e.hash` 拼路径：缺字段会 TypeError，被改成 `../..` 还能把路径带出 `objects/` 目录；现在只接受 40 位十六进制 hash。
-- 自检新增 7 条断言（隐式 TLS 读 220、smtpRead 监听器清理、deflate 空条目、safeConfigPath 链接拦截、gzip 头、下载写流清理、assets hash 校验），共 584 项。
-
-### 第三轮审查修复（2026-12-19）
-- `smtpRead` 只返回应答的终结行：EHLO 多行应答里 `STARTTLS` 通常写在续行（`250-STARTTLS`），终结行是 `250 AUTH LOGIN`，导致 587 端口的 STARTTLS 能力永远识别不到，邮件全程走明文（服务端强制 TLS 时直接 530 失败）。现在返回整段应答（含所有续行），`supports` 判断才能生效。
-- STARTTLS 升级调用 `tls.connect({ socket: sk, ... })` 时没带 `host` / `servername`：证书主机名校验按 localhost 做、SNI 也为空，正规邮件服务器证书会在校验阶段失败。现在补上 `host: s.host, servername: s.host`。
-- 非 Windows 平台启动时 `sampleMetrics()` 在 `const panelWatched` 声明之前就被同步调用（`sampleMetricsPosix()` 末尾要算 `panelWatched()`），撞上暂时性死区抛 ReferenceError 被外层 catch 吞掉：首轮指标整份丢失，且要等 30 秒才补采。把 `LASTVISIT` / `panelWatched` 声明移到首次调用之前。
-- Linux/macOS 上 java 运行时，`/api/metrics` 只有 `osFreeMB` 没有 `freeMB`：总览内存胶囊显示 `系统剩 — / 16 GB`，巡检报告「系统空闲」显示 `?`。现在两处都回退读 `osFreeMB`。
-- 非 Windows 的指标样本没带 `online` / `onlineAt`，历史曲线里的在线人数在 Linux/macOS 上永远是 0；现在和 Windows 分支一样写入当前在线人数。
-- 在线页批量操作（踢出/传送/改模式）成功时 toast 文案写成了 `(r.warn||'有回文不齐') ? ...`，括号恒为真，成功也显示「做了，但」（后面什么都没有）；现在无 warn 时正常显示「已<操作> N 人」。
-- 自检新增 5 条断言（EHLO 续行含 STARTTLS、升级带 servername、panelWatched 声明顺序、非 Windows 内存与在线采样、批量成功回执文案），共 589 项。
-
-### 第四轮审查修复（2026-12-19）
-- `/api/paths` 清空「多个目录」类配置（`clientPackDirs` / `extraWorldDirs` / `skipWorldDirs`）时必回 500：清空分支同时把键放进 `set` 和 `del`，`savePanelCfgFile` 先删键又把空串写回去，回读校验报「回读里还留着已删的键」。现在同键以删除为准，键真正从 `panel.config.json` 删掉，回读通过。
-- `/api/usercache/clean` 先把在线玩家名 `toLowerCase()` 再算 `offlineUUID`：离线 UUID 是 `md5("OfflinePlayer:"+name)`，对大小写敏感，在线还没写 playerdata 的 `Steve` 会被判成「可删」并进清理预览。现在保留原始大小写计算。
-- 多世界 FastBack 快照列表按仓库顺序拼接、没做全局排序：`/api/status` 的 `lastSnapshot` 和备份页「最近快照」只看最后一个世界的最后一条，不是全局最新。现在 `snapshots()` 按快照名（时间戳）全局升序返回。
-- 安全体检 BlockHistory 在 `removeOlderThanDays=0`（出厂默认＝永不清理）时，因为 `0` 是 falsy，提示成「配置文件里也没找到 removeOlderThanDays」。现在区分缺项与 0。
-- 安全体检「正版验证是开的」是正常状态，建议文案却从离线分支复制错、叫人去关掉 `online-mode`。现在改为「不用改，保持开启最安全」。
-- 磁盘余量不足的告警把盘符写死成「D 盘」、建议清理 `backups\`，服务端装在别的盘或 Linux 上时说的是假的。现在按实际 `DISK_ROOT` 和 `BACKUP_DIR` 提示。
-- `pq-crypto.js` 的 `sealFile` / `openFile` 直接用一次 `fs.writeSync` 写每块数据：`writeSync` 对普通文件也可能短写，留下截断的密文/明文。现在统一走 `writeAllSync` 循环写完。
-- 自检新增 7 条断言（路径清空、usercache 大小写、多世界快照排序、BlockHistory 文案、正版验证文案、磁盘告警盘符、pq 短写），共 596 项。
-
-### 第五轮审查修复（2026-12-19）
-- `/api/file` POST 要新建一份尚不存在的 `server.properties` 时，回填密钥那步仍无条件 `fs.readFileSync(abs)`，直接抛 ENOENT 变成 500（文件其实能写、旧文件却不存在）。现在密钥回填只在旧文件存在时做。
-- `/api/banip` 的 IPv6 校验用宽松字符类 `/^[0-9a-fA-F:]{3,45}$/`，`::::`、`1:2:3` 这类非法地址也能通过并把 RCON 命令发出去回 200。现在统一用 `net.isIP` 严格校验。
-- `/api/ban` 与 `/api/kick` 的理由只接受 ASCII + 汉字，带中文标点（「使用外挂，请自重！」）或其它符号的理由会被静默丢掉，封禁记录看起来没有原因。现在改为清掉控制字符、截断到 40 字后保留。
-- `/api/password` 的 `set` / `gen` / `get` / `reset` 各写了一套计分板失败回文正则：`get` 缺 `has no score`，`reset` 缺 `could not` / `failed to` / `invalid`，会把没生效的吊销当成功。现在统一走 `scoreCmdFailed()` 一处判断。
-- 回滚 `server.properties` 时，如果当前线上已经没有某个密钥/种子键，而历史快照里只剩脱敏占位符，旧逻辑直接 `continue` 会把 `PW_MASK` 原文写回 `rcon.password` / `level-seed`。现在删除该占位行，不再写入假值。
-- 回滚 `server.properties` 前自动留的快照把 diff 算成了 `propsDiff(after, cur)`（新→旧），设置页历史里每项显示的旧值/新值方向都是反的。现在改为 `propsDiff(cur, after)`。
-- `readNBT` 只支持到标签类型 11，缺 `TAG_Long_Array`（类型 12）：带长整数组的 level.dat 会报「未知 NBT 标签类型 12」，影响出生点读取、恢复演练与备份校验。现在补上类型 12。
-- 安全体检 `max-players > 20` 的提示写死「你要求的是 10 人」并一键改回 10，和阈值 20 自相矛盾。现在统一为原版默认 20 的说明和改回 20。
-- 自检新增 8 条断言（新建 properties、IP 校验、封禁理由、计分板回文、回滚占位符、回滚 diff 方向、NBT 12、max-players 文案），共 604 项。
-
-### 第六轮审查修复（2026-12-19）
-- CurseForge 文件兼容性判断把缺失或空的 `gameVersions` 当成「匹配任意游戏版本」，也没有校验模组加载器标签：随手点下载可能装到不兼容的版本。现在有目标游戏版本就必须出现在 `gameVersions` 里，模组还必须命中对应加载器标签，信息不全时按不兼容处理。
-- CurseForge 解析文件列表只看第一页 50 条，老项目或文件很多时最新兼容文件在下一页，于是报「没有兼容文件」。现在按 `pageSize=50` 最多翻 4 页累积并逐页过滤，按文件时间选最新兼容版本；中途请求失败且此前无匹配时如实返回失败状态。
-- `/api/config` 保存配置的审计记录直接写 `key=value`：改 `level-seed` 时种子的明文（以及任何走密钥遮罩规则的键）会被写进 `audit.log`。现在审计里按 `isMaskKey` 打码为占位符。
-- 修改 `server.properties` 时服务端目录还没定位（`PROPS` 为相对路径）会往当前工作目录写文件；文件不存在时直接抛 ENOENT；文件带 UTF-8 BOM 时首行不参与匹配，替换时又追加一行同名键，变成重复配置。现在相对路径直接 400 拒绝，目录存在但文件缺失时按空内容新建，先剥掉 BOM 再拆行。
-- 多世界 FastBack 快照的保留上限（6 份）以前拿所有世界总份数判断，一个世界 7 份但总数不足 6 之外的组合会漏报，自动清理/安全体检/报告口径也不一致。现在统一按仓库统计 `snapReposOver`，只对单个世界超过 6 份的仓库告警、清理和报告。
-- 配置历史与文件历史列表/清理直接信任 JSON 里的 `id` 和 `path`：被改过的记录可用 `../` 之类的 id 把目标指向目录外的 `.properties`，或让清理删错文件、错位记录残留。现在用文件名反推 id 并与记录内 `id` 核对，校验 id 格式、不含 `..`，路径必须是站内相对路径且非绝对路径。
-- 回滚 `server.properties` / 文件历史（`/api/prophistory`）以前只靠前端 `confirm()`，脚本直接 POST 就能覆盖线上文件，而且回滚前自动留底失败时仍继续覆盖。现在不带 `confirm:true` 只返回 dryRun 说明；自动快照失败会中止回滚，接口与页面都显式带 `confirm:true`。
-- `/api/backup` 的 `prune` 同样只在前端确认，删掉的 git 快照 ref 回不来；现在服务端必须收到布尔 `confirm:true`，否则返回预览说明，页面确认后显式带确认字段。
-- `pq-crypto.js` 的 `sealFile` / `openFile` 临时文件名固定为 `dest + '.tmp-' + pid`：同一进程并发处理同一个目标文件会撞名，异常分支可能删掉对方正在写的临时文件。现在每次生成带随机后缀的唯一临时名；`openFile` 还会校验文件头里的 `size` 是非负整数，解密后核对实际字节数，防止文件头被篡改后静默截断。
-- 自检新增 10 条断言（CurseForge 兼容性、翻页、配置审计脱敏、properties 新建/BOM/相对路径、多世界按仓库上限、历史 id 校验、错误 id 清理、回滚 confirm/dryRun、备份 prune confirm、后量子临时名与大小校验），共 614 项；另把 3.51.3 临时实例固定等 2.5 秒改为轮询 `/api/status` 就绪，避免冷启动慢时误报，自检请求改为一请求一连接（不复用空闲 keep-alive 连接），避免服务端关闭旧连接时部署形态反向代理断言偶发拿到空响应。
-
-### 第七轮审查修复（2026-12-19）
-- `server.properties` 以 UTF-8 BOM 开头时，历史快照脱敏函数 `redactPropsText` 的 `^键=` 匹配不到首行：如果首行正是 `rcon.password` / `level-seed`，修改配置生成的快照会把密钥明文落进 `config-history/*.properties`，直到下次启动清洗才被打码。现在脱敏前先剥掉 BOM；回滚旧 BOM 快照时也先剥 BOM 再做掩码占位符识别与当前真值回填。
-- 当前 `server.properties` 已被删除或从未存在时，回滚历史快照会在 `snapshotProps` 读当前文件抛 ENOENT 后返回「回滚前留底失败，已中止」，等于恢复路被堵死；此时也没法为“从无到有”的新建写入留底。现在当前文件缺失按空内容留底并允许回滚，同时回滚入口也拦截相对路径 PROPS，避免没有服务端目录时写错位置。
-- `lockFile` 在 Windows 上每个文件都同步 `spawn` 一次 `whoami` + 一次 `icacls`，启动时四个敏感文件顺序执行；本机实测每次子进程要 1 秒级，listen 回调被阻塞十几秒，面板窗口显示地址后很久不响应任何请求，也没有子进程超时保护。现在进程内缓存当前用户 SID（SID 在登录会话内不变），whoami/icacls 都带 8 秒超时；启动的四个文件权限收紧改为异步队列（`lockFilesAsync`）在后台执行，不再阻塞事件循环和首屏。
-- 崩溃分析里 Mixin 失败提示的拼写 `SpongeMixen` 改为 `SpongeMixin`。
-- 自检新增 3 条断言（BOM 快照脱敏与回滚、缺失 properties 回滚、SID 缓存/超时/异步启动锁），共 617 项。
-
-### 第八轮审查修复（2026-12-19）
-- 配置文件编辑器（`/api/file`）读写 `server.properties` 时各自重复写了一套密钥打码/回填正则，且没有先剥 BOM：BOM 开头文件若首行是 `rcon.password`，GET 会把明文密码直接返回给页面；POST 的密钥回填也匹配不到当前文件首行，用户只是改个 `motd` 保存，就会把 GET 拿到的掩码占位符当成新密码写回 `server.properties`，RCON 密码被写坏。现在 GET 统一走 `redactPropsText`（先剥 BOM 再打码），POST 抽出纯函数 `mergePropsSecrets` 先剥 BOM 再回填密钥、按占位符还原/改写 `level-seed`，并保留密码里的 `$` 字面量；配置历史 diff 正文也改用 `redactPropsText`。
-- 部署信息页的反代子路径显示写成 `d.reverseSubpath?('是 · '+esc(d.basePath||'')||'是'):'否'`，`||` 优先级低于字符串拼接，`basePath` 为空时永远显示「是 · 」，不会回落到「是」。现在按有无 `basePath` 分别显示。
-- 自检新增 2 条断言（配置编辑器 BOM 密钥往返、部署信息反代子路径文案），共 619 项。
-
-### 第九轮审查修复（2026-12-19）
-- 多处按钮的内联 `onclick="fn('...')"` 把参数用只做 HTML 实体转义的 `esc()` 拼进 JS 单引号字符串（RCON 插件安装、真实 IP 模组安装、模组市场取回预检/安装、导航固定取消）：`esc` 把单引号变成 `&#39;`，浏览器解析属性时会还原成 `'`，名称/ID 一旦带单引号就会截断 JS 串甚至注入可执行语句。现在统一用专门处理 JS 字符串的 `jslit()`；模组市场搜索无结果时的 `r.note` 也改为 `esc()` 后输出。
-- 自检新增 1 条断言（内联 onclick 不得再用 esc 拼 JS 串、市场提示已转义），共 620 项。
-
-### 第十轮审查修复（2026-12-19）
-- `zip-lite` 只按 `(条目数+1)*560` 估算中央目录长度：路径较长或 extra field 较大时中央目录后半截被截断，后面的条目静默消失（整合包/带长签名 extra 的 jar 会中招）。现在优先按 EOCD / ZIP64 EOCD 声明的 `cdSize` 读取完整中央目录，并校验条目记录不越界、ZIP64 偏移落在文件内；同时 `findEocd` 校验注释长度，不再被 ZIP 注释里伪造的 `PK\x05\x06` 签名骗走。
-- 定时任务循环 `jobTick` 抛异常时没有用 `finally` 释放 `jobsBusy`，一次意外会让之后所有定时任务永久不再触发；`jobs.json` 被手改坏（如 `cmds` 里有非字符串）时 `cleanCmds` 也会每轮抛错卡死调度。现在用 `finally` 释放忙锁、坏指令降级为该任务报错，并把无效 `nextRun` 的 once 任务停用并记录原因；`newJob` 也拒绝 `Infinity` 的 `runAt`。
-- 切换服务端目录只清了部分缓存：在线名单 `regCache`、能力探测 `CAPS`、数据包 `DPACK`、假人失败/自动拉起/撤回冷却表和 `dollNames` 仍是上一台服的，安全体检可能拿旧服 RCON 名单判新服。现在 `reapplyPaths` 一并重置这些按当前服的状态。
-- 外部模组下载只校验源站提供的 SHA1：缺 sha1 但带 sha512 的文件完全不校验，且暂存记录里的 sha1 为空。现在 sha1/sha512 一次读盘算出，提供了哪份就校验哪份，缺 sha1 时把实际计算值写入记录。
-- 解锁后量子保险库只核对「库内指纹 == 库内公钥」，没有核对私钥与公钥是否配对：连同指纹一起替换 `kemPublic` / `sigPublic` 的篡改不会被发现。现在从私钥反推公钥并与库内公钥逐字节比对，不匹配直接拒用。
-- 整包备份文件名只精确到秒：同一秒连做两次备份会撞名，后一次 tar 覆盖前一个合法包，校验失败清理时还会连带删掉上一份。现在撞名就顺延一秒找空位，找不到则明确失败。
-- 自检新增 7 条断言（zip 中央目录长条目、注释内假 EOCD、定时任务卡死/坏指令/无效 once、切服缓存重置、SHA-512 校验、保险库公私钥配对、同秒备份撞名），共 627 项；另把切换目录/多目录校验用的临时第二实例固定等 2.6 秒改为轮询 `/api/whoami` 就绪、杀掉后等进程真正退出再起下一个，消除 Windows 冷启动/端口复用偶发假失败。
-
-### 第十一轮审查修复（2026-12-19）
-- 模组暂存元数据在盘上可被手改：`mod-staging/*.json` 里的 `file` 若写成 `../xxx` 或绝对路径，清理（`cleanModStaging`）、列表（`stagedList`）、读取（`readStage`）以及安装/删除/真实 IP/RCON 插件流程就会跟着 `unlink` 或安装暂存目录外的任意文件。现在统一把暂存二进制锁成 `mod-staging/<16位id>.<jar|zip|mrpack>`，校验 id/文件前缀/目录一致；清理时元数据与二进制分开处理，坏记录只删元数据绝不动外面文件；暂存目录或名称字段异常也不再让 `/api/mods`、`/api/mod/install` 抛 TypeError。
-- `readNBT` 读取前不校验剩余字节：截断的文件会让 `Buffer.read*` 抛 `RangeError`，伪造的字符串长度还会被静默读成空串；TAG_Byte / TAG_Short 也被当成无符号数（`-1` 读成 `255`）。现在统一做边界与长度检查、64 MB 解压上限、512 层嵌套上限；按规范读取有符号 Byte/Short，并用无原型对象保存复合标签，`__proto__` 字段不再改写对象原型或丢失。
-- 访问记录 `scanVisits` 用普通对象存玩家名和在线会话：日志里出现玩家名 `__proto__` 时，`byName['__proto__']` 命中 `Object.prototype`，会话字段会写到全局原型上并丢失访客记录；IPv6 来源 `/[...]:端口` 也被 `split(':')[0]` 截成 `[`。现在改用无原型表、登录行正则支持嵌套方括号，并正确提取 IPv6 地址。
-- `servers.json` 里的 `dir` 被手改成数字/对象/空串时，`readServerReg` 直接 `path.resolve(x.dir)` 抛 TypeError，导致 `/api/servers` 500；现在跳过坏条目。
-- 安装历史展示 `modHistoryView` 计算 `current` 时没校验 `e.file`，坏记录里的 `../xxx` 能探测 `SERVER_DIR` 外的文件并把不可回滚的条目标成可回滚；现在与 `modRollbackPlan` 使用同一套 `safeFileName` / basename 校验。
-- 切换服务端目录时漏清 `listenCache`（按上一台服端口探测的监听地址），25 秒内安全体检可能拿旧端口结论；现在 `reapplyPaths` 一并重置。
-- `itemBrief` 不认 1.20.5+ 物品组件的 `minecraft:container` 包装项 `[{slot,item}]`，箱子/潜影盒永远显示 0 格；1.21.5+ 的 `minecraft:enchantments.levels` 也会被读成 `show_in_tooltip` 附魔。现在拆开包装层并兼容 `levels` 结构。
-- 自检新增 9 条断言（暂存路径穿越、NBT 截断、有符号 Byte/Short、NBT 原型与深度、访客日志原型与 IPv6、坏服务端登记、历史文件名、切服监听缓存、物品容器与附魔组件），共 636 项。
-
-### 第十二轮审查修复（2026-12-19）
-- `modHealth()` 用普通对象按 logger/模组名累计错误：日志 logger 名是 `__proto__` / `constructor` 时会命中 `Object.prototype` / `Function`，错误计数写到全局原型上、该模组记录从列表消失。现在改用无原型对象。
-- 假人分组统计 `groups` 用普通对象，且 `GROUP_RE` 允许 `__proto__` / `constructor` / `prototype`：建这种组名后统计会写到原型上或该组从结果里消失。现在抽出 `botGroupStats()` 用无原型对象；`/api/bot` 新建/改组明确拒绝这些保留键组名（旧数据仍能安全统计和清理）。
-- `drillRestore()` 的忙锁在 `await tar -tzf` 预检之后才置位：同时来两个恢复演练请求会都通过检查，同毫秒临时目录还可能互相删除。现在函数入口即占忙锁，预检早退也经 `finally` 释放并清理临时目录。
-- 假人缓存映射 `cacheDollMap()` / UUID 登记表 `dollUuidReg()` 用普通对象存玩家名：`__proto__` 键赋值被原型 setter 吞掉，`uuidFromCache('__proto__')` 还会返回 `Object.prototype`；`botsState()` 用 `Object.assign({}, cmap, reg)` 合并也会丢 `__proto__` 条目。现在改用无原型对象并用 `Map` 合并。
-- 事件流与用量看板共用的 `FEED_PATTERNS` 登录正则仍不支持 IPv6 嵌套方括号：`Steve[/[2001:db8::1]:5555] logged in with entity id ...` 会漏记登录事件。现在与访问记录使用同一套嵌套方括号捕获。
-- 自检新增 5 条断言（模组健康原型、假人分组原型与保留组名、演练忙锁并发、假人缓存原型与 Map 合并、事件流 IPv6 登录），共 641 项。
-
-### 第十三轮审查修复（2026-12-19）
-- `crashes()` 直接列 `crash-reports/` 的全部条目：目录、说明文件、符号链接都会混进崩溃列表（安全页/报告会误报，点进去还报 400），任意一项 `statSync` 失败还会让整份列表变空；而且列表和查看接口每次都整份 `readFileSync` 再截前几千字，大报告会拖住事件循环。现在只认符合 `crash-*.txt` 的普通文件（`lstat` 排除目录/符号链接），逐条容错，并改用 `openSync`/`readSync` 只读文件开头（列表 4 KB、查看 64 KB）再取前 30 行；崩溃分析接口也拒绝目录/符号链接。
-- 备份校验把「没有玩家 `.dat`」当成硬性问题：全新服务器、还没人进过的世界备份明明完整，`/api/verify` 却返回 `ok:false`，页面显示“这份有问题，别把它当唯一保险”。现在把它降级为 `warnings` 提醒（「没人进过属正常，有人玩过才可能没备进去」），`problems` 仍只放真正会让恢复失败的问题，页面单独展示提醒。
-- 崩溃列表的「分析」按钮内联 `onclick` 用 `encodeURIComponent(c.file)` 拼进单引号 JS 串：`encodeURIComponent` 不转义单引号，带撇号/特殊字符的文件名会截断语句；现改为 `jslit(c.file)`，并直接传原文件名。
-- 自检新增 3 条断言（崩溃列表过滤与开头限读、空玩家备份校验降级为 warnings、崩溃分析按钮转义），共 644 项。
+- 登录与改密共用连续失败锁定，敏感配置、审计和配置历史中的密码与种子按占位符脱敏回填。
+- 配置读写/回滚统一处理 UTF-8 BOM，拦截换行注入、相对路径和只读字段写入。
+- 配置历史、文件历史、备份、崩溃报告、日志、模组暂存与暂存元数据增加文件名校验、真实路径检查和符号链接防护。
+- 恢复演练入口即占忙锁，备份/演练临时目录避免同秒撞名；小世界与全新无人服务器的备份校验不再误报，缺玩家数据只作提醒。
+- 整包备份、日志归档和崩溃报告列表只收普通文件并逐条容错；崩溃报告只读开头一段，分析接口拒绝目录和符号链接。
+- RCON 未就绪统一返回 409，修复重启任务误记成功、定时任务卡死/并发执行、无效 once 任务和自动解封误删问题。
+- 名单、ops、白名单等 JSON 结构异常时安全兜底；封禁 IP 严格校验 IPv4/IPv6，避免坏数据导致状态接口 500。
+- 模组暂存、安装、回滚、更新、体检和切服缓存补全校验与清理；CurseForge 按版本/加载器筛选并支持翻页，外部下载校验 SHA1/SHA512。
+- 假人管理区分在线/离线模式，不再误清正版玩家；玩家缓存、模组健康、假人分组和访客记录改用无原型表/Map，保留键组名被拒绝。
+- NBT 读取补全边界、解压上限、嵌套深度和有符号整数；物品组件支持容器包装与附魔 levels，物品库路径与 hash 校验加强。
+- zip-lite 支持 ZIP64/长中央目录并限制解压体积；修复空 deflate、短写、临时文件名冲突等文件读写问题。
+- 后量子保险库校验公私钥配对，文件加解密支持空文件与短写重试；临时文件唯一并校验明文长度。
+- SMTP 支持多行 EHLO、STARTTLS 主机名/SNI 与监听器清理；通知和告警配置更新按合并结果判断，避免误清空已有值。
+- 日志按时间正确排序，访客统计/事件流/用量看板支持 IPv6 来源；页面 `onclick` 统一用 `jslit` 转义，修正特殊字符截断和部分空态、文案、主题对比度问题。
+- 自检覆盖扩充至 646 项。
 
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。

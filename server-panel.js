@@ -3236,11 +3236,19 @@ function logFiles(daysBack) {
   const out = [];
   try {
     for (const f of fs.readdirSync(dir)) {
-      if (f === 'latest.log') { out.push({ p: path.join(dir, f), gz: false }); continue; }
+      const p = path.join(dir, f);
+      if (f === 'latest.log') {
+        // latest.log 还没生成时保留旧行为（扫描时自然读不到）；但它是目录/符号链接就别混进日志清单
+        try { const st = fs.lstatSync(p); if (!st.isFile()) continue; }
+        catch (e) { if (e && e.code !== 'ENOENT') continue; }
+        out.push({ p, gz: false }); continue;
+      }
       if (!/^\d{4}-\d{2}-\d{2}-\d+\.log\.gz$/.test(f)) continue;   // 明确跳过 debug*.log
-      const st = fs.statSync(path.join(dir, f));
-      if (st.mtimeMs < cut) continue;
-      out.push({ p: path.join(dir, f), gz: true });
+      try {
+        const st = fs.lstatSync(p);
+        if (!st.isFile() || st.mtimeMs < cut) continue;
+      } catch (e) { continue; }             // 单个坏条目/符号链接不能中断后面日志的扫描
+      out.push({ p, gz: true });
     }
   } catch (e) {}
   // 归档名是 `YYYY-MM-DD-N.log.gz`，按字符串排会把 -10/-11 排在 -2 前面；
@@ -4165,14 +4173,23 @@ async function autoPruneSnapshots() {
   } catch (e) { pruneInfo = { last: '自动清理失败：' + e.message, at: Date.now() }; }
 }
 function zipBackups() {
-  try { return fs.readdirSync(BACKUP_DIR).filter(f => /^world-.*\.tar\.gz$/.test(f))
-    .map(f => { const st = fs.statSync(path.join(BACKUP_DIR, f));
+  let names = [];
+  try { names = fs.readdirSync(BACKUP_DIR); } catch (e) { return []; }
+  const out = [];
+  for (const f of names) {
+    if (!/^world-.*\.tar\.gz$/.test(f)) continue;
+    try {
+      const p = path.join(BACKUP_DIR, f);
+      const st = fs.lstatSync(p);
+      if (!st.isFile()) continue;            // 目录/符号链接不混进备份列表，单个坏条目也不连累整份列表
       // 包里到底有哪些世界：读随包的清单；老包（3.11 之前打的）没有清单 → null，界面必须说"不知道"而不是猜
       let mans = null;
-      try { const j = JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, f + '.json'), 'utf8').replace(/^\uFEFF/, ''));
-        if (j && Array.isArray(j.worlds)) mans = j.worlds.map(w => w.label); } catch (e) {}
-      return { file: f, size: st.size, mtime: st.mtimeMs, worlds: mans }; })
-    .sort((a, b) => b.mtime - a.mtime); } catch (e) { return []; }
+      try { const j = JSON.parse(fs.readFileSync(p + '.json', 'utf8').replace(/^\uFEFF/, ''));
+        if (j && Array.isArray(j.worlds)) mans = j.worlds.map(w => w.label); } catch (e2) {}
+      out.push({ file: f, size: st.size, mtime: st.mtimeMs, worlds: mans });
+    } catch (e2) {}
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
 }
 // 不同核心的扩展 jar 放的目录不一样：模组端 mods/、Bukkit 家族 plugins/。
 // 以前只扫 mods/，插件服打开"模组"页永远是 0 个 —— 看着像面板坏了，其实是没适配。
