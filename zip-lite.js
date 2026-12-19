@@ -120,6 +120,12 @@ function open(file) {
           return Buffer.from(raw);
         }
         if (it.method === 8) {
+          // 空文件用 deflate 存时，有的打包器写的是 0 字节（而不是 "\x03\x00" 那两字节空流）；
+          // inflateRawSync(空 Buffer) 会抛 Z_BUF_ERROR "unexpected end of file"，这里直接给空结果。
+          if (it.comp === 0) {
+            if (it.uncomp === 0) return Buffer.alloc(0);
+            throw new Error('条目数据缺失：' + name);
+          }
           // inflate 这一层同样要设上限：it.uncomp 只是中央目录的声明，可以撒谎（声明 10 字节、
           // 实际解出 10GB）。以前预检过 it.uncomp 就直接 inflateRawSync，压缩炸弹照样撑爆内存。
           const cap = maxBytes ? maxBytes : (1 << 30);

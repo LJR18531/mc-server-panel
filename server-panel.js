@@ -919,8 +919,9 @@ function postCustomWebhook(cfg, opts) {
 function smtpRead(sock, code) {   // 等一条以 code 终结的应答（多行 250-xxx 续行要等到 250 空格 的终结行）
   return new Promise((resolve, reject) => {
     let buf = '';
-    let timer = null;
-    const onErr = e => { sock.removeListener('data', on); clearTimeout(timer); reject(e); };
+    let timer = null, settled = false;
+    const onErr = e => { if (settled) return; settled = true; cleanup(); reject(e); };
+    const cleanup = () => { sock.removeListener('data', on); sock.removeListener('error', onErr); clearTimeout(timer); };
     const on = d => {
       buf += String(d);
       // 逐行看所有已经收完的行，只认终结行（"250 文本"）：续行以 "250-" 开头，必须继续等。
@@ -931,15 +932,16 @@ function smtpRead(sock, code) {   // 等一条以 code 终结的应答（多行 
         const L = lines[i] || '';
         if (/^\d{3}-/.test(L)) continue;
         if (!/^\d{3}[ ]/.test(L)) continue;
-        sock.removeListener('data', on);
-        clearTimeout(timer);
+        if (settled) return; settled = true;
+        cleanup();
         if (+L.slice(0, 3) !== code) return reject(new Error('SMTP ' + L.slice(0, 3) + ': ' + L.slice(4).slice(0, 120)));
         return resolve(L);
       }
     };
     sock.on('data', on);
+    // 每次调用都挂一次 once('error')；收尾时把它一起摘掉，否则一封邮件里七八条命令会在同一根 socket 上叠一串监听器
     sock.once('error', onErr);
-    timer = setTimeout(() => { sock.removeListener('data', on); reject(new Error('SMTP 等 ' + code + ' 应答超时')); }, 10000);
+    timer = setTimeout(() => { if (settled) return; settled = true; cleanup(); reject(new Error('SMTP 等 ' + code + ' 应答超时')); }, 10000);
   });
 }
 async function smtpCmd(sock, line, code) { sock.write(line + '\r\n'); return smtpRead(sock, code); }
@@ -976,7 +978,15 @@ async function sendMailSmtp({ to, subject, text }) {
   if (secure) {
     return await new Promise(resolve => {
       const sk = tls.connect(Object.assign({ host: s.host, port }, tlsOpts), async () => {
-        try { resolve(await stage(sk)); } catch (e) { resolve({ ok: false, err: String(e && e.message || e).slice(0, 140) }); }
+        try {
+          // 握手完先收服务端的 220 greeting，再 EHLO —— 以前这一步漏了，开头直接发 AUTH/MAIL，
+          // smtpRead 等 334/250 却先读到 220，于是走 465 隐式 TLS 的邮箱永远报 "SMTP 220: ..."。
+          await smtpRead(sk, 220);
+          sk.write('EHLO mcpanel\r\n');
+          try { await smtpRead(sk, 250); }
+          catch (e) { if (!/^SMTP /.test(String(e && e.message || ''))) throw e; }   // 老服务器拒 EHLO（SMTP 5xx）不挡路，网络错误照抛
+          resolve(await stage(sk));
+        } catch (e) { resolve({ ok: false, err: String(e && e.message || e).slice(0, 140) }); }
       });
       sk.setTimeout(12000, () => { sk.destroy(); resolve({ ok: false, err: 'SMTP 连接超时' }); });
       sk.once('error', e => resolve({ ok: false, err: String(e && e.message || e).slice(0, 140) }));
@@ -5242,7 +5252,17 @@ async function fetchUrlToFile(rawUrl, dest, max) {
     await new Promise((resolve, reject) => {
       let n = 0, done = false;
       const ws = fs.createWriteStream(dest, { flags: 'wx' });
-      const fail = e => { if (done) return; done = true; try { res.destroy(); } catch (e2) {} try { ws.destroy(); } catch (e2) {} try { fs.unlinkSync(dest); } catch (e2) {} reject(e); };
+      const rmPart = () => { try { fs.unlinkSync(dest); } catch (e2) {} };
+      // 和 streamToFile 同一个坑：Windows 上句柄没关时 unlink 会 EPERM 且被吞掉，半个文件留在暂存区。
+      // 所以先停管道、销毁写流，等它 close（文件句柄关掉）再删。
+      const fail = e => {
+        if (done) return; done = true;
+        try { res.unpipe(ws); } catch (e2) {}
+        try { res.destroy(); } catch (e2) {}
+        if (!ws.destroyed) { ws.once('close', rmPart); try { ws.destroy(); } catch (e2) { rmPart(); } }
+        else rmPart();
+        reject(e);
+      };
       res.on('data', c => { n += c.length; if (n > max) fail(new Error('文件超过 ' + Math.round(max / 1048576) + ' MB 上限')); });
       res.on('error', fail); ws.on('error', fail);
       ws.on('finish', () => { if (!done) { done = true; resolve(n); } });
@@ -7915,14 +7935,24 @@ function safeConfigPath(rel) {
     .map(f => path.join(SERVER_DIR, f));
   if (!(okFiles.includes(abs) || abs.startsWith(okDir + path.sep))) return null;
   // Windows 的 junction / 符号链接可以让 config\ 里的一个"文件"指到盘上任何地方，
-  // 所以再按真实路径判一次（新建的配置本来不存在，realpath 会失败，那就按原判定放行）。
-  try {
-    const real = fs.realpathSync(abs);
-    const realDir = fs.realpathSync(okDir);
-    const realFiles = okFiles.map(f => { try { return fs.realpathSync(f); } catch (e) { return ''; } });
-    if (!(realFiles.includes(real) || real === realDir || real.startsWith(realDir + path.sep))) return null;
-  } catch (e) {}
-  return abs;
+  // 所以再按真实路径判一次：已存在的按 realpath 判；不存在的"新建配置"按**父目录真实路径**判。
+  // 以前 realpath 一抛异常就无条件放行 —— 可一个指向目录外的悬空符号链接同样让 realpath 抛 ENOENT，
+  // 随后 writeFileSync 顺着它就把文件建到了盘上任意位置。
+  const realDir = (() => { try { return fs.realpathSync(okDir); } catch (e) { return ''; } })();
+  const realFiles = okFiles.map(f => { try { return fs.realpathSync(f); } catch (e) { return ''; } });
+  const inOk = real => !!real && (realFiles.includes(real) || (realDir && (real === realDir || real.startsWith(realDir + path.sep))));
+  let exists = fs.existsSync(abs);
+  if (!exists) { try { fs.lstatSync(abs); exists = true; } catch (e) {} }   // 悬空链接：exists 为 false，但 lstat 看得到
+  if (exists) {
+    let real = '';
+    try { real = fs.realpathSync(abs); } catch (e) { return null; }   // 读不穿（悬空链接等）一律拒
+    return inOk(real) ? abs : null;
+  }
+  if (!realDir) return abs;   // 连 config 目录本身都还没有：按老规则放行（写入路由还会再查父目录必须存在）
+  let realParent = '';
+  try { realParent = fs.realpathSync(path.dirname(abs)); } catch (e) { return null; }
+  if (!(realParent === realDir || realParent.startsWith(realDir + path.sep))) return null;
+  return inOk(path.join(realParent, path.basename(abs))) ? abs : null;
 }
 
 // 首页模板里的标题来自 panel.config.json，属于"用户可改的文本"，不能直接拼进 HTML。
@@ -8020,7 +8050,7 @@ const server = http.createServer(async (req, res) => {
     hdr['Content-Encoding'] = 'gzip'; hdr['Vary'] = 'Accept-Encoding';
     zlib.gzip(m, (e, buf) => {
       if (res.writableEnded) return;
-      if (e) { res.writeHead(200, hdr); return res.end(m); }
+      if (e) { delete hdr['Content-Encoding']; res.writeHead(200, hdr); return res.end(m); }
       res.writeHead(200, hdr); res.end(buf);
     });
     return;

@@ -3513,7 +3513,61 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     try { ZLt.open(fb).read('b.bin', 1024); } catch (e) { blk = true; blkMsg = e.message; }
     try { fs.unlinkSync(fb); } catch (e) {}
     ok('zip-lite 拒绝"声明 10 字节、实际解出 8MB"的压缩炸弹（inflate 层有输出上限）', blk, blkMsg || '没拦住');
+    const fe = mkZip({ file: 'empty-deflate.zip', name: 'e.txt', body: Buffer.alloc(0), uncomp: 0, method: 8 });
+    let rEmp = null, rEmpE = '';
+    try { rEmp = ZLt.open(fe).read('e.txt'); } catch (e) { rEmpE = e.message; }
+    try { fs.unlinkSync(fe); } catch (e) {}
+    ok('zip-lite 读"deflate 存空文件、压缩数据 0 字节"的条目返回空（不抛 Z_BUF_ERROR）',
+      !!rEmp && rEmp.length === 0, rEmpE || ('读到 ' + (rEmp ? rEmp.length + ' 字节' : String(rEmp))));
   } catch (e) { ok('zip-lite 边界回归（zip64 偏移 / 压缩炸弹）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  // ---------- 2026-12-19 第二轮审查：隐式 TLS 读 220 / 监听器清理 / 悬空链接 / 下载清理 / gzip 头 ----------
+  ok('SMTP 隐式 TLS（465/ssl）握手后先读 220 再 EHLO（走 465 的邮箱不再报 SMTP 220）',
+    /if \(secure\) \{[\s\S]{0,1100}?await smtpRead\(sk, 220\);[\s\S]{0,260}?EHLO mcpanel[\s\S]{0,420}?resolve\(await stage\(sk\)\)/.test(src),
+    '以前 stage() 一上来就发 AUTH/MAIL，smtpRead 等 334/250 却先读到 220，465 永远失败');
+  try {
+    const vmS = require('vm');
+    const iS = src.indexOf('function smtpRead(');
+    let dS = 0, jS = src.indexOf('{', iS), eS = -1;
+    for (let k = jS; k < src.length; k++) { if (src[k] === '{') dS++; else if (src[k] === '}') { dS--; if (!dS) { eS = k + 1; break; } } }
+    const cxs = { setTimeout, clearTimeout };
+    vmS.runInContext(src.slice(iS, eS), vmS.createContext(cxs));
+    const sockL = new (require('events'))();
+    for (let i = 0; i < 12; i++) { const pL = cxs.smtpRead(sockL, 250); sockL.emit('data', '250-ok\r\n250 done\r\n'); await pL; }
+    ok('smtpRead 收尾会摘掉自己的 data/error 监听器（一封邮件多条命令不会在同一根 socket 上叠监听器）',
+      sockL.listenerCount('data') === 0 && sockL.listenerCount('error') === 0,
+      'data=' + sockL.listenerCount('data') + ' error=' + sockL.listenerCount('error'));
+  } catch (e) { ok('smtpRead 收尾会摘掉自己的 data/error 监听器（一封邮件多条命令不会在同一根 socket 上叠监听器）', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  try {
+    const vmP = require('vm');
+    const iS = src.indexOf('function safeConfigPath(');
+    const eS = src.indexOf('// 首页模板里的标题');
+    const tp = path.join(os.tmpdir(), 'mcpanel-selftest-sec-' + process.pid);
+    try { fs.rmSync(tp, { recursive: true, force: true }); } catch (e) {}
+    const srvP = path.join(tp, 'server'), outP = path.join(tp, 'outside');
+    fs.mkdirSync(path.join(srvP, 'config'), { recursive: true }); fs.mkdirSync(outP, { recursive: true });
+    fs.writeFileSync(path.join(srvP, 'config', 'a.yml'), 'a: 1\n');
+    fs.writeFileSync(path.join(outP, 'secret.txt'), 'x\n');
+    let madeLink = true;
+    try { fs.symlinkSync(outP, path.join(srvP, 'config', 'link'), process.platform === 'win32' ? 'junction' : 'dir'); } catch (e) { madeLink = false; }
+    const cxP = { fs, path, SERVER_DIR: srvP };
+    vmP.runInContext(src.slice(iS, eS), vmP.createContext(cxP));
+    const okA = !!cxP.safeConfigPath('config/a.yml'), okNew = !!cxP.safeConfigPath('config/new.yml');
+    const denyDot = cxP.safeConfigPath('config/../outside/secret.txt') === null;
+    const denyLink = !madeLink ? true : (cxP.safeConfigPath('config/link/new-in-junction.yml') === null && cxP.safeConfigPath('config/link/secret.txt') === null);
+    try { fs.rmSync(tp, { recursive: true, force: true }); } catch (e) {}
+    ok('safeConfigPath 拒绝"config/ 下指向目录外的链接里新建/改写文件"，正常新建与已有文件仍放行',
+      okA && okNew && denyDot && denyLink,
+      (madeLink ? '' : '（链接建不出来，仅测前两项）') + ' existing=' + okA + ' new=' + okNew + ' dotdot=' + denyDot + ' link=' + denyLink);
+  } catch (e) { ok('safeConfigPath 拒绝"config/ 下指向目录外的链接里新建/改写文件"，正常新建与已有文件仍放行', false, '抛错 ' + String(e.message || e).slice(0, 80)); }
+  ok('/api/itemmeta gzip 失败回退明文时摘掉 Content-Encoding（不再把明文标成 gzip）',
+    /if \(e\) \{ delete hdr\['Content-Encoding'\]; res\.writeHead\(200, hdr\); return res\.end\(m\); \}/.test(src),
+    '带 Content-Encoding: gzip 却回未压缩正文，浏览器解压失败');
+  ok('直链下载失败清理与上传一致：先销毁写流、等 close 再 unlink（Windows 不留半个文件）',
+    (src.match(/ws\.once\('close', rmPart\)/g) || []).length >= 2,
+    'fetchUrlToFile 以前 destroy 后立刻 unlink，句柄没关会 EPERM 被吞');
+  ok('物品库构建校验 assets index 里的 hash 形状（缺字段/越界值直接跳过）',
+    fs.readFileSync(path.join(__dirname, 'build-item-assets.js'), 'utf8').includes("typeof e.hash !== 'string' || !/^[0-9a-f]{40}$/i.test(e.hash)"),
+    'hash 缺失会 TypeError，被改成 ../.. 还能把 path.join 带出 objects 目录');
   ok('非 Windows 有独立的指标采样路径（不再是 Windows 专属）',
     /function sampleMetricsPosix\(\)/.test(src) && /process\.platform !== 'win32'/.test(src) &&
       /function pickJavaProc\(psOut, serverDir\)/.test(src) && /if \(process\.platform !== 'win32'\) \{ return \(M\.java/.test(src),

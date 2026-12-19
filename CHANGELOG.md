@@ -32,6 +32,16 @@
 - 上传到 mod-staging 超限或中断时没有销毁写流，Windows 上句柄未关导致 unlink 静默失败、半个 .part 留在盘里。现在先销毁写流、close 后再删。
 - 自检新增 5 条断言（换密码锁、替换串、SMTP 拆包、zip64 偏移、压缩炸弹），共 577 项。
 
+### 第二轮审查修复（2026-12-19）
+- SMTP 隐式 TLS（`secure:"ssl"` 或 465 端口）连上后从不读服务端的 220 问候、也不发 EHLO，`stage()` 直接发 AUTH/MAIL，`smtpRead` 等 334/250 却先读到 220，走 465 的邮箱永远报 `SMTP 220: ...`。现在先读 220、发 EHLO，再开始发信。
+- `smtpRead` 收尾时没有摘掉自己挂的 `error` 监听器，一封邮件七八条命令会在同一根 socket 上叠一串监听器，现在成功/失败/超时都会清理干净。
+- zip-lite 读"用 deflate 存、压缩数据 0 字节"的空文件条目（部分打包器会这么写）时，`inflateRawSync(空)` 抛 `Z_BUF_ERROR: unexpected end of file`，条目变成读不出；现在直接返回空内容。
+- `safeConfigPath` 以前只要 `realpathSync` 抛错就放行：`config/` 下一个指向目录外的**悬空符号链接**或目录 junction，新建配置时会顺着它把文件写到盘上任意位置。现在已存在的按真实路径判，新建的按父目录真实路径判（无 `config/` 目录时保持老规则）。
+- `/api/itemmeta` 的 gzip 压缩失败回退明文分支没摘掉 `Content-Encoding: gzip` 头，浏览器会把明文当 gzip 解压失败。
+- 直链下载（`fetchUrlToFile`）失败时与上一轮修过的上传同病：立刻 `unlink` 而写流句柄还没关，Windows 上删除静默失败、暂存区留下半个文件；现在先销毁写流、等 `close` 再删。
+- 物品库构建读取 assets index 时直接用 `e.hash` 拼路径：缺字段会 TypeError，被改成 `../..` 还能把路径带出 `objects/` 目录；现在只接受 40 位十六进制 hash。
+- 自检新增 7 条断言（隐式 TLS 读 220、smtpRead 监听器清理、deflate 空条目、safeConfigPath 链接拦截、gzip 头、下载写流清理、assets hash 校验），共 584 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。

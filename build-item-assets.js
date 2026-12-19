@@ -203,7 +203,8 @@ if (fs.existsSync(idxDir)) {
     const o = (json(path.join(idxDir, ix), {}) || {}).objects || {};
     for (const [key, target, flagName] of [['minecraft/lang/zh_cn.json', cn, 'zh'], ['minecraft/lang/en_us.json', en, 'en']]) {
       const e = o[key];
-      if (!e) continue;
+      // hash 来自磁盘上的 index JSON，不能直接拿来拼路径：缺字段会 TypeError，被改成 "../.." 还能读盘上别处
+      if (!e || typeof e.hash !== 'string' || !/^[0-9a-f]{40}$/i.test(e.hash)) continue;
       const f = path.join(MC_HOME, 'assets', 'objects', e.hash.slice(0, 2), e.hash);
       const j = json(f, null);
       if (j && (j['block.minecraft.dirt'] || j['item.minecraft.diamond_sword'])) {
