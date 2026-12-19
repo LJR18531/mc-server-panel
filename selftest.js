@@ -4391,6 +4391,126 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       JSON.stringify({ cont: it11 && it11.container.map(x => x.id + ':' + x.slot + 'x' + x.count), ench: it11 && it11.ench, note: it11 && it11.note }));
   } catch (e) { ok('itemBrief 认得 1.20.5+ 的 container 包装项 [{slot,item}] 与 1.21.5+ 的 enchantments.levels，箱子不再显示 0 格、附魔等级不再把 show_in_tooltip 当附魔', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
 
+  // ---------- 2026-12-19 第十二轮审查：模组健康/假人分组/假人缓存的原型键、恢复演练忙锁竞态、事件流 IPv6 登录行 ----------
+  try {
+    const vm12 = require('vm');
+    const proto12a = Object.prototype.hasOwnProperty.call(Object.prototype, 'err') || Object.prototype.hasOwnProperty.call(Object.prototype, 'last');
+    const now12m = Date.now();
+    const cx12m = vm12.createContext({
+      logScan: () => ({ groups: [{ entries: [
+        { at: now12m, lv: 'ERROR', src: '__proto__', msg: 'boom-from-proto' },
+        { at: now12m, lv: 'WARN', src: 'constructor', msg: 'warn-from-ctor' }
+      ] }] }),
+      cachedMods: () => []
+    });
+    vm12.runInContext(grab5(src, 'modHealth'), cx12m);
+    const mh12 = cx12m.modHealth();
+    const polluted12a = Object.prototype.hasOwnProperty.call(Object.prototype, 'err') || Object.prototype.hasOwnProperty.call(Object.prototype, 'last');
+    const pollutedIn12a = vm12.runInContext("Object.prototype.hasOwnProperty('err') || Object.prototype.hasOwnProperty('last')", cx12m);
+    const mp12 = mh12.mods.find(x => x.mod === '__proto__');
+    const mc12 = mh12.mods.find(x => x.mod === 'constructor');
+    ok('模组健康统计用无原型表：logger 名是 __proto__ / constructor 时错误照常记到对应模组，不会写到 Object.prototype 上或丢条目',
+      !proto12a && !polluted12a && !pollutedIn12a && mh12.mods.length === 2 && !!mp12 && mp12.err === 1 && mp12.sample === 'boom-from-proto' &&
+        !!mc12 && mc12.warn === 1 && mh12.total.err === 1 && mh12.total.warn === 1 && /const out = Object\.create\(null\)/.test(grab5(src, 'modHealth')),
+      JSON.stringify({ mods: mh12.mods.map(x => x.mod + ':' + x.err + '/' + x.warn), total: mh12.total, polluted: polluted12a || pollutedIn12a }));
+  } catch (e) { ok('模组健康统计用无原型表：logger 名是 __proto__ / constructor 时错误照常记到对应模组，不会写到 Object.prototype 上或丢条目', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm12 = require('vm');
+    const proto12b = Object.prototype.hasOwnProperty.call(Object.prototype, 'total') || Object.prototype.hasOwnProperty.call(Object.prototype, 'online');
+    const cx12g = vm12.createContext({});
+    vm12.runInContext((src.match(/^const GROUP_RE = .*$/m) || [''])[0] + '\n' + grab5(src, 'botGroupErr') + '\n' + grab5(src, 'botGroupStats'), cx12g);
+    const gs12 = cx12g.botGroupStats([
+      { group: '__proto__', online: true, auto: true },
+      { group: 'constructor', online: false, auto: false },
+      { group: 'prototype', online: true, auto: false },
+      { group: '', online: false, auto: true }
+    ]);
+    const polluted12b = Object.prototype.hasOwnProperty.call(Object.prototype, 'total') || Object.prototype.hasOwnProperty.call(Object.prototype, 'online');
+    const pollutedIn12b = vm12.runInContext("Object.prototype.hasOwnProperty('total') || Object.prototype.hasOwnProperty('online')", cx12g);
+    ok('假人分组统计用无原型表，__proto__ / constructor / prototype 组名也能正常计数组，不会把 total/online/auto 写到 Object.prototype 上；新建分组时这些保留键被明确拒绝',
+      !proto12b && !polluted12b && !pollutedIn12b && Object.getPrototypeOf(gs12) === null &&
+        !!gs12['__proto__'] && gs12['__proto__'].total === 1 && gs12['__proto__'].online === 1 && gs12['__proto__'].auto === 1 &&
+        !!gs12['constructor'] && gs12['constructor'].total === 1 &&
+        !!gs12['prototype'] && gs12['prototype'].total === 1 && gs12['prototype'].online === 1 &&
+        !!gs12['（没分组）'] && gs12['（没分组）'].total === 1 && gs12['（没分组）'].auto === 1 &&
+        !!cx12g.botGroupErr('__proto__') && !!cx12g.botGroupErr('constructor') && !!cx12g.botGroupErr('prototype') &&
+        cx12g.botGroupErr('红石组') === '' && /const ge = botGroupErr\(g\)/.test(src),
+      JSON.stringify({ keys: Object.keys(gs12), polluted: polluted12b || pollutedIn12b, err: cx12g.botGroupErr('__proto__') }));
+  } catch (e) { ok('假人分组统计用无原型表，__proto__ / constructor / prototype 组名也能正常计数组，不会把 total/online/auto 写到 Object.prototype 上；新建分组时这些保留键被明确拒绝', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  {
+    const tmp12d = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-drill12-'));
+    let cx12d = null, release12 = null;
+    try {
+      const vm12 = require('vm');
+      fs.writeFileSync(path.join(tmp12d, 'world-test.tar.gz'), 'not-a-real-tar');
+      cx12d = vm12.createContext({
+        fs, path, ROOT: tmp12d, BACKUP_DIR: tmp12d, TAR_EXE: 'tar', DRILL_BUSY: false, DRILL_LAST: {},
+        saveDrill: () => {}, audit: () => {},
+        execFileP: (bin, args) => {
+          if (Array.isArray(args) && args[0] === '-tzf') return new Promise(resolve => { release12 = () => resolve({ err: new Error('preflight-stop') }); });
+          return Promise.resolve({ err: null, out: '' });
+        }
+      });
+      const ds12 = grab5(src, 'drillRestore');
+      vm12.runInContext(/^\s*async\s/.test(ds12) ? ds12 : 'async ' + ds12, cx12d);
+      const p1 = cx12d.drillRestore('world-test.tar.gz');
+      const busyDuring = cx12d.DRILL_BUSY === true;
+      const r2 = await cx12d.drillRestore('world-test.tar.gz');
+      if (release12) release12();
+      const r1 = await p1;
+      await new Promise(r => setTimeout(r, 20));
+      ok('恢复演练在第一次 await 之前就占忙锁：并发第二次请求立刻返回 busy，不会两个都穿过检查、撞同名临时目录互相删；预检早退后忙锁也会在 finally 里释放',
+        busyDuring && !!r2 && r2.busy === true && !!r1 && /解包前读清单失败/.test(String(r1.error || '')) && cx12d.DRILL_BUSY === false &&
+          !fs.readdirSync(tmp12d).some(f => f.startsWith('_drill-')),
+        JSON.stringify({ busyDuring, r2: r2 && r2.busy, r1: r1 && r1.error, busyAfter: cx12d.DRILL_BUSY }));
+    } catch (e) { ok('恢复演练在第一次 await 之前就占忙锁：并发第二次请求立刻返回 busy，不会两个都穿过检查、撞同名临时目录互相删；预检早退后忙锁也会在 finally 里释放', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp12d, { recursive: true, force: true }); } catch (e) {}
+  }
+  {
+    const tmp12c = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-doll12-'));
+    try {
+      const vm12 = require('vm');
+      const uuid12 = '11111111-1111-4111-8111-111111111111';
+      fs.writeFileSync(path.join(tmp12c, 'usercache.json'), JSON.stringify([{ name: '__proto__', uuid: uuid12 }]));
+      const js12 = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return d; } };
+      const cx12c = vm12.createContext({
+        fs, path, SERVER_DIR: tmp12c, DOLL_UUID_F: path.join(tmp12c, 'doll-uuids.json'), json: js12,
+        serverOfflineMode: () => true, offlineUUID: () => '00000000-0000-3000-8000-000000000000'
+      });
+      vm12.runInContext(grab5(src, 'cacheDollMap') + '\n' + grab5(src, 'dollUuidReg') + '\n' + grab5(src, 'uuidFromCache'), cx12c);
+      const m12 = cx12c.cacheDollMap();
+      const reg12 = cx12c.dollUuidReg();
+      const u12 = cx12c.uuidFromCache('__proto__');
+      const mergeOk12 = /const merged = new Map\(\)/.test(src) && /for \(const srcMap of \[cmap, reg\]\) for \(const k of Object\.keys\(srcMap\)\) merged\.set\(k, srcMap\[k\]\)/.test(src) &&
+        /for \(const \[k, u\] of merged\)/.test(src);
+      ok('假人缓存映射与 UUID 登记表改用无原型对象、botsState 用 Map 合并：usercache 里名字是 __proto__ 的 v4 UUID 能保留并反查到，查 constructor/__proto__ 不会拿到原型对象',
+        Object.getPrototypeOf(m12) === null && Object.prototype.hasOwnProperty.call(m12, '__proto__') && m12['__proto__'] === uuid12 &&
+          u12 === uuid12 && m12['constructor'] === undefined && m12['__proto__'] !== Object.prototype &&
+          Object.getPrototypeOf(reg12) === null && reg12['__proto__'] === undefined && reg12['constructor'] === undefined && mergeOk12,
+        JSON.stringify({ proto: m12['__proto__'], u: u12, regProto: reg12['__proto__'], mergeOk: mergeOk12 }));
+    } catch (e) { ok('假人缓存映射与 UUID 登记表改用无原型对象、botsState 用 Map 合并：usercache 里名字是 __proto__ 的 v4 UUID 能保留并反查到，查 constructor/__proto__ 不会拿到原型对象', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    try { fs.rmSync(tmp12c, { recursive: true, force: true }); } catch (e) {}
+  }
+  try {
+    const vm12 = require('vm');
+    const feedSlice12 = src.slice(src.indexOf('const FEED_PATTERNS'), src.indexOf('// ---- 用量看板'));
+    const cx12f = vm12.createContext({
+      logScan: () => ({ files: [], groups: [{ lines: 2, entries: [
+        { at: Date.now(), lv: 'INFO', src: '', msg: 'Steve[/[2001:db8::1]:5555] logged in with entity id 2 at (1.0, 2.0, 3.0)' },
+        { at: Date.now(), lv: 'INFO', src: '', msg: 'Alex[/127.0.0.1:12345] logged in with entity id 3 at (4.0, 5.0, 6.0)' }
+      ] }] })
+    });
+    vm12.runInContext(feedSlice12, cx12f);
+    const fd12 = cx12f.feedFromLogs(1, 10);
+    const ipv6ev = fd12.events.find(e => e.who === 'Steve');
+    const ipv4ev = fd12.events.find(e => e.who === 'Alex');
+    ok('事件流与用量看板共用的登录正则也能识别 IPv6 嵌套方括号来源：Steve[/[2001:db8::1]:5555] 归为登录事件并带上地址，IPv4 行不受影响',
+      !!ipv6ev && ipv6ev.kind === '登录' && ipv6ev.addr === '/[2001:db8::1]:5555' && ipv6ev.eid === '2' && ipv6ev.pos === '1.0, 2.0, 3.0' &&
+        !!ipv4ev && ipv4ev.addr === '/127.0.0.1:12345' && (fd12.counts['登录'] || 0) === 2 &&
+        feedSlice12.includes('(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*'),
+      JSON.stringify(fd12.events.map(e => [e.kind, e.who, e.addr])));
+  } catch (e) { ok('事件流与用量看板共用的登录正则也能识别 IPv6 嵌套方括号来源：Steve[/[2001:db8::1]:5555] 归为登录事件并带上地址，IPv4 行不受影响', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

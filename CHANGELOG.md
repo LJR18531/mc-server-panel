@@ -119,6 +119,14 @@
 - `itemBrief` 不认 1.20.5+ 物品组件的 `minecraft:container` 包装项 `[{slot,item}]`，箱子/潜影盒永远显示 0 格；1.21.5+ 的 `minecraft:enchantments.levels` 也会被读成 `show_in_tooltip` 附魔。现在拆开包装层并兼容 `levels` 结构。
 - 自检新增 9 条断言（暂存路径穿越、NBT 截断、有符号 Byte/Short、NBT 原型与深度、访客日志原型与 IPv6、坏服务端登记、历史文件名、切服监听缓存、物品容器与附魔组件），共 636 项。
 
+### 第十二轮审查修复（2026-12-19）
+- `modHealth()` 用普通对象按 logger/模组名累计错误：日志 logger 名是 `__proto__` / `constructor` 时会命中 `Object.prototype` / `Function`，错误计数写到全局原型上、该模组记录从列表消失。现在改用无原型对象。
+- 假人分组统计 `groups` 用普通对象，且 `GROUP_RE` 允许 `__proto__` / `constructor` / `prototype`：建这种组名后统计会写到原型上或该组从结果里消失。现在抽出 `botGroupStats()` 用无原型对象；`/api/bot` 新建/改组明确拒绝这些保留键组名（旧数据仍能安全统计和清理）。
+- `drillRestore()` 的忙锁在 `await tar -tzf` 预检之后才置位：同时来两个恢复演练请求会都通过检查，同毫秒临时目录还可能互相删除。现在函数入口即占忙锁，预检早退也经 `finally` 释放并清理临时目录。
+- 假人缓存映射 `cacheDollMap()` / UUID 登记表 `dollUuidReg()` 用普通对象存玩家名：`__proto__` 键赋值被原型 setter 吞掉，`uuidFromCache('__proto__')` 还会返回 `Object.prototype`；`botsState()` 用 `Object.assign({}, cmap, reg)` 合并也会丢 `__proto__` 条目。现在改用无原型对象并用 `Map` 合并。
+- 事件流与用量看板共用的 `FEED_PATTERNS` 登录正则仍不支持 IPv6 嵌套方括号：`Steve[/[2001:db8::1]:5555] logged in with entity id ...` 会漏记登录事件。现在与访问记录使用同一套嵌套方括号捕获。
+- 自检新增 5 条断言（模组健康原型、假人分组原型与保留组名、演练忙锁并发、假人缓存原型与 Map 合并、事件流 IPv6 登录），共 641 项。
+
 ### 功能增加
 - 安装、删除、回滚模组后自动重建物品库，批量安装只排队一轮。
 - 客户端整合包按 modId 与服务端必需模组比对，支持一键补齐和旧物品库备份清理。

@@ -2862,6 +2862,24 @@ const BOTS_GROUP_F = path.join(__dirname, 'bot-groups.json');
 const botGroupsRaw = () => json(BOTS_GROUP_F, {});
 function saveBotGroups(o) { return writeJsonSafe(BOTS_GROUP_F, o); }
 const GROUP_RE = /^[\w.\u4e00-\u9fa5-]{1,24}$/;
+// 组名是用户自由填的，也会被拿去当 groups 统计表的键：__proto__ / constructor / prototype 这类 JS 保留键不能当组名。
+function botGroupErr(g) {
+  const s = String(g == null ? '' : g).trim();
+  if (!s) return '';
+  if (!GROUP_RE.test(s)) return '组名只能是中文/字母数字下划线点横线，最长 24 位';
+  if (s === '__proto__' || s === 'constructor' || s === 'prototype') return '组名不能用 JS 保留键（' + s + '），换一个名字';
+  return '';
+}
+// 分组统计表同样用无原型对象：即使旧数据/手改文件里已有 __proto__ 组，也不能把 total/online/auto 写到 Object.prototype 上。
+function botGroupStats(rows) {
+  const groups = Object.create(null);
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const g = r.group || '（没分组）';
+    const x = groups[g] || (groups[g] = { total: 0, online: 0, auto: 0 });
+    x.total++; if (r.online) x.online++; if (r.auto) x.auto++;
+  }
+  return groups;
+}
 // 建档时如果假人还被登录锁吊着，模组存下来的坐标就是 0,10000,0 那种"天上"。
 // 实测踩过：这样的档案被自动巡检反复拉起，假人一路掉进虚空摔死，每分钟一轮，日志和告警一起刷爆。
 function badPos(p) {
@@ -2999,14 +3017,17 @@ async function botsState() {
   const orphans = [];
   const seen = new Set();
   let skippedOps = 0;
-  for (const [k, u] of Object.entries(Object.assign({}, cmap, reg))) {
+  // 用 Map 合并而不是 Object.assign({}, cmap, reg)：后者遇到 __proto__ 键会走原型 setter 把条目丢掉。
+  const merged = new Map();
+  for (const srcMap of [cmap, reg]) for (const k of Object.keys(srcMap)) merged.set(k, srcMap[k]);
+  for (const [k, u] of merged) {
     if (known.has(k) || !u || seen.has(u)) continue;
     seen.add(u);
     // 管理员名出现在这里 = 有人拿管理员名造过假人。那是安全上要警惕的事，不是"顺手清掉的垃圾"，
     // 所以列表里不给它按钮（purge 里也另有一道拒绝）。
     if (opNames.has(k)) { skippedOps++; continue; }
     const f = dollLeftovers(u);
-    if (f.length) orphans.push({ name: k, uuid: u, uuidV: uuidVersion(u), from: reg[k] ? '面板记过它是假人' : '缓存里这个名字的 UUID 不是 v3，只可能是假人',
+    if (f.length) orphans.push({ name: k, uuid: u, uuidV: uuidVersion(u), from: hasOwn(reg, k) ? '面板记过它是假人' : '缓存里这个名字的 UUID 不是 v3，只可能是假人',
       leftovers: f.map(x => ({ rel: x.rel, bytes: x.bytes })) });
   }
   for (const u of unmappedDollFiles()) {
@@ -3014,7 +3035,7 @@ async function botsState() {
     const f = dollLeftovers(u);
     if (f.length) orphans.push({ name: '', uuid: u, uuidV: uuidVersion(u), from: '盘上的 v1/v4 人档，两个缓存里都没有它的名字', leftovers: f.map(x => ({ rel: x.rel, bytes: x.bytes })) });
   }
-  const groups = {}; for (const r of rows) { const g = r.group || '（没分组）'; (groups[g] = groups[g] || { total: 0, online: 0, auto: 0 }).total++; if (r.online) groups[g].online++; if (r.auto) groups[g].auto++; }
+  const groups = botGroupStats(rows);
   // autoOn 以前数的是配置文件里所有真值键 —— 那些永远用不上的野键（空名、20 位名、没档案的名）也会让数字虚高，
   // 而巡检压根不会碰它们。现在只数"确实有档案且勾了常驻"的行，另把对不上的野键单独报出来。
   const autoReal = rows.filter(r => r.auto).length;
@@ -3380,7 +3401,9 @@ function modHealth() {
   // 但 latest.log 可能被外部 logrotate 滚动过、启动行已经不在扫描范围里；
   // 以前这时候 booted=0 会把**所有**行都跳过，界面显示"这次启动以来没有模组报错"（假绿）。
   // 现在改成：找不到启动行就退回最近 24 小时，并在返回值里明确标记 windowOnly。
-  const out = {}; let booted = 0, total = { err: 0, warn: 0 };
+  // 用无原型表：logger 名/模组主干来自日志与文件名，可能是 __proto__ / constructor，
+  // 普通对象下标会把错误计数写到 Object.prototype 上，同时该模组的记录从列表里消失。
+  const out = Object.create(null); let booted = 0, total = { err: 0, warn: 0 };
   const groups = logScan(3).groups;
   const since = Date.now() - 24 * 3600000;
   // 日志里的 logger 名是全限定类名（com.mrbysco.blockhistory.BlockHistory/），按第一段切会把
@@ -3461,29 +3484,32 @@ async function drillRestore(file) {
   if (!/^world-[0-9A-Za-z_.-]+\.tar\.gz$/.test(String(file || '')) || String(file).includes('..')) return { error: '只能演练本面板产出的 world-*.tar.gz' };
   const zip = path.join(BACKUP_DIR, file);
   if (!fs.existsSync(zip)) return { error: '这份备份文件不存在：' + file };
-  // 解包前先看条目：备份目录里如果被人塞进一个带 ../ 或绝对路径的 tar，直接解到临时目录
-  // 就能把文件写到面板目录外面。演练只需要"能解开"，没理由给这种包任何机会。
-  {
-    const TARBIN0 = fs.existsSync(TAR_EXE) ? TAR_EXE : 'tar';
-    const ls = await execFileP(TARBIN0, ['-tzf', zip], { encoding: 'utf8', maxBuffer: 4e7, timeout: 120000 });
-    if (ls.err) {
-      DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false, text: '解包前读清单失败：' + (ls.err.message || ls.err) });
-      saveDrill();
-      return { error: DRILL_LAST.text };
-    }
-    const unsafe = String(ls.out || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-      .filter(n => path.isAbsolute(n) || /^[A-Za-z]:[\\/]/.test(n) || n.split(/[\\/]/).includes('..'));
-    if (unsafe.length) {
-      DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false,
-        text: '备份包里有不安全路径（' + unsafe.slice(0, 3).join('、') + '），拒绝解包' });
-      saveDrill();
-      return { error: DRILL_LAST.text };
-    }
-  }
+  // 忙锁必须在第一次 await 之前就置上：以前先 await tar -tzf 读清单、之后才置 busy，
+  // 同一时刻来两个演练请求会都通过检查（临时目录同名时后一个还会把前一个正在解包的目录删掉）。
   DRILL_BUSY = true;
-  const tmp = path.join(ROOT, '_drill-' + Date.now());
+  let tmp = '';
   const t0 = Date.now();
   try {
+    // 解包前先看条目：备份目录里如果被人塞进一个带 ../ 或绝对路径的 tar，直接解到临时目录
+    // 就能把文件写到面板目录外面。演练只需要"能解开"，没理由给这种包任何机会。
+    {
+      const TARBIN0 = fs.existsSync(TAR_EXE) ? TAR_EXE : 'tar';
+      const ls = await execFileP(TARBIN0, ['-tzf', zip], { encoding: 'utf8', maxBuffer: 4e7, timeout: 120000 });
+      if (ls.err) {
+        DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false, text: '解包前读清单失败：' + (ls.err.message || ls.err) });
+        saveDrill();
+        return { error: DRILL_LAST.text };
+      }
+      const unsafe = String(ls.out || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+        .filter(n => path.isAbsolute(n) || /^[A-Za-z]:[\\/]/.test(n) || n.split(/[\\/]/).includes('..'));
+      if (unsafe.length) {
+        DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false,
+          text: '备份包里有不安全路径（' + unsafe.slice(0, 3).join('、') + '），拒绝解包' });
+        saveDrill();
+        return { error: DRILL_LAST.text };
+      }
+    }
+    tmp = path.join(ROOT, '_drill-' + Date.now());
     fs.mkdirSync(tmp, { recursive: true });
     const ex = await execFileP(fs.existsSync(TAR_EXE) ? TAR_EXE : 'tar', ['-xzf', zip, '-C', tmp], { timeout: 300000 });
     if (ex.err) { DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false, text: '解包失败：' + ex.err.message }); saveDrill(); return { error: DRILL_LAST.text }; }
@@ -3540,7 +3566,7 @@ async function drillRestore(file) {
     return ret;
   } finally {
     DRILL_BUSY = false;
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { audit('deny', '演练临时目录没删掉：' + tmp + ' ' + e.message); }
+    if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { audit('deny', '演练临时目录没删掉：' + tmp + ' ' + e.message); }
   }
 }
 
@@ -3553,7 +3579,7 @@ const FEED_PATTERNS = [
   ['死亡', /^System chat: (\S+) (?:was [a-z].{2,60}|died|fell [a-z].{0,40}|blew up|drowned|suffocated|starved to death|went up in flames|hit the ground too hard|spun out of control|got old|disconnected)$/, ['who']],
   ['进度', /^System chat: (\S+) has made the advancement \[(.+)\]$/, ['who', 'text']],
   ['配方', /^System chat: (\S+) has made the following items? (.*)$/, ['who', 'text']],
-  ['登录', /^([A-Za-z0-9_]{1,16})\[([^\]]*)\] logged in with entity id (\d+) at \(([^)]*)\)$/, ['who', 'addr', 'eid', 'pos']],
+  ['登录', /^([A-Za-z0-9_]{1,16})\[((?:[^\[\]]|\[[^\[\]]*\])*)\] logged in with entity id (\d+) at \(([^)]*)\)$/, ['who', 'addr', 'eid', 'pos']],
   ['断开', /^(\S+) lost connection: (.*)$/, ['who', 'text']],
   ['指令出错', /^Command exception: (\/.*)$/, ['text']],
   ['卡顿', /^Can't keep up! (.*)$/, ['text']]
@@ -6653,7 +6679,13 @@ function uuidFromInts(s) {
   const p = m.slice(0, 4).map(n => (Number(n) >>> 0).toString(16).padStart(8, '0'));
   return p[0] + '-' + p[1].slice(0, 4) + '-' + p[1].slice(4) + '-' + p[2].slice(0, 4) + '-' + p[2].slice(4) + p[3];
 }
-function dollUuidReg() { return json(DOLL_UUID_F, {}); }
+function dollUuidReg() {
+  // 名字当键：返回无原型表，查不存在的 __proto__ / constructor 时不会返回原型上的东西，写这类名字键也不会被 setter 吞掉。
+  const j = json(DOLL_UUID_F, {});
+  const out = Object.create(null);
+  if (j && typeof j === 'object' && !Array.isArray(j)) for (const k of Object.keys(j)) out[k] = j[k];
+  return out;
+}
 async function captureDollUuid(name) {
   if (!/^[A-Za-z0-9_.-]{2,16}$/.test(String(name || ''))) return '';
   let u = '';
@@ -6696,7 +6728,7 @@ function serverOfflineMode() {
   return String(p['online-mode'] === undefined ? 'true' : p['online-mode']).trim().toLowerCase() === 'false';
 }
 function cacheDollMap() {
-  const out = {};
+  const out = Object.create(null);   // 名字来自 usercache/usernamecache，可能是 __proto__，普通对象会让赋值静默丢失并让查表拿到 Object.prototype
   if (!serverOfflineMode()) return out;
   const add = (name, uuid) => {
     const n = String(name || '').trim(), u = String(uuid || '').toLowerCase();
@@ -8947,7 +8979,7 @@ WantedBy=multi-user.target
       if (act === 'group') {
         const ke = botKeyErr(n); if (ke) return send(400, { error: ke });
         const g = String(b.group || '').trim();
-        if (g && !GROUP_RE.test(g)) return send(400, { error: '组名只能是中文/字母数字下划线点横线，最长 24 位' });
+        const ge = botGroupErr(g); if (ge) return send(400, { error: ge });
         // 分组表也是"名字当键"，整组拉起时只按档案名取成员，所以给没档案的名字归组同样是写一条永远用不上的键。
         // 实测：并发 14 个归组请求全都回 200、盘上也真写了 14 个键，但 /api/bots 的 groups 是 {} —— 因为一行档案都没有，
         // 这些键既不显示也没有任何入口能清，就是永久垃圾（以前只有常驻有这个问题，上一轮修了常驻，这条是同一个洞的另一半）。
