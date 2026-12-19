@@ -1148,6 +1148,7 @@ function propsDiff(a, b) {
 const maskDiff = d => (Array.isArray(d) ? d : []).map(e => (e && isMaskKey(e.key)) ? Object.assign({}, e, { from: PW_MASK, to: PW_MASK }) : e);
 // 把一段 server.properties 文本里的 secret/mask 键就地打码（不改动其它行），用于历史快照落盘前脱敏。
 function redactPropsText(txt) {
+  txt = String(txt == null ? '' : txt).replace(/^\uFEFF/, '');
   for (const k of DISPLAY_MASK_KEYS)
     txt = txt.replace(new RegExp('^' + k.replace(/[.\\]/g, '\\$&') + '=.*$', 'm'), k + '=' + PW_MASK);
   return txt;
@@ -1156,7 +1157,11 @@ function redactPropsText(txt) {
 function snapshotProps(patchNote) {
   try {
     if (!fs.existsSync(HIST_DIR)) fs.mkdirSync(HIST_DIR, { recursive: true });
-    const before = fs.readFileSync(PROPS, 'utf8');
+    // 当前文件不存在也能留底（空内容）：删除/写坏 server.properties 后还能从历史回滚，
+    // 新建/加固写入也不会因为这里读不到文件而跳过留底。
+    let before = '';
+    try { before = fs.readFileSync(PROPS, 'utf8'); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
     // id 必须唯一到毫秒再带随机尾巴：否则同一秒内的两次快照会互相覆盖
     // （回滚就会先把要恢复的那份覆盖成当前内容，等于什么都没恢复 —— 实测踩过）
     const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23) + '-' + crypto.randomBytes(2).toString('hex');
@@ -1203,8 +1208,9 @@ function restoreProps(id, confirm) {
   // 路由会传 b.confirm === true；没带 confirm 时先给预览，别让脚本/curl 空 POST 直接把线上配置覆盖掉。
   // 直接调用（undefined）保持回滚行为，便于内部与旧单测使用。
   if (confirm === false) return { dryRun: true, id: sid0, note: '会把 server.properties 回滚到这个快照；回滚前会先自动留底一份当前配置。确认后再带 confirm:true 发一次（需要重启的项要重启才生效）。' };
+  if (!path.isAbsolute(String(PROPS))) return { error: '还没找到服务端目录，不能回滚 server.properties（先在「设置」页指定服务端目录）' };
   const cur = readProps();
-  const want = fs.readFileSync(f, 'utf8');          // 先读进内存，再打回滚前的自动备份
+  const want = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');          // 先读进内存，再打回滚前的自动备份；旧快照可能带 BOM，剥掉再匹配回填
   // 历史快照里的 secret/mask 键是打码过的（不落明文到磁盘）。回滚前把"当前线上真实值"回填进去，
   // 否则回滚会把 RCON 密码/世界种子清掉或写成掩码——那是真事故（登不上服、种子变了）。
   let wantText = want;
@@ -7895,23 +7901,72 @@ function lockFile(f) {
     // SID 是纯 ASCII 且 locale 无关。`whoami /user` 里那串 S-1-5-… 就是它。
     // **必须用绝对路径**：从 Git Bash 启动面板时 PATH 里 /usr/bin 在前，
     // 裸 `whoami` 会解析到 Unix 版（实测它把 /user 当多余参数直接报错）——System32 的才是 Windows 版。
-    let sid = '';
-    try {
-      const whoExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe');
-      const out = cp.execFileSync(whoExe, ['/user', '/fo', 'csv', '/nh'], { windowsHide: true, encoding: 'utf8' });
-      const m = String(out).match(/S-1-5-\d+(?:-\d+)*/);
-      if (m) sid = '*' + m[0];                       // icacls 的 SID 形式要带星号前缀
-    } catch (e) {}
+    // SID 在进程生命周期内不会变：缓存到 lockFile._sid，启动时四个敏感文件各锁一遍只查一次 whoami
+    // （每次 spawn 在本机实测要 1 秒级，重复查 4 次就是十几秒的启动卡顿）。
+    let sid = lockFile._sid || '';
+    if (!sid) {
+      try {
+        const whoExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe');
+        const out = cp.execFileSync(whoExe, ['/user', '/fo', 'csv', '/nh'], { windowsHide: true, encoding: 'utf8', timeout: 8000 });
+        const m = String(out).match(/S-1-5-\d+(?:-\d+)*/);
+        if (m) { sid = '*' + m[0]; lockFile._sid = sid; }   // icacls 的 SID 形式要带星号前缀
+      } catch (e) {}
+    }
     const grants = ['*S-1-5-32-544:(F)', '*S-1-5-18:(F)'];   // 本地 Administrators 组、SYSTEM（SID 写法，locale 无关）
     if (sid) {
-      cp.execFileSync('icacls', [f, '/inheritance:r', '/grant:r'].concat(grants).concat([sid + ':(F)']), { windowsHide: true });
+      cp.execFileSync('icacls', [f, '/inheritance:r', '/grant:r'].concat(grants).concat([sid + ':(F)']), { windowsHide: true, timeout: 8000 });
     } else {
       // 兜底分支同样用 SID：中文/其它 locale 上这些组的**名字**可能不存在（icacls 找不到就报错，
       // 会被下面的 catch 吞成一条 warn —— 等于"收紧失败但看起来只是警告"，文件照样人人可读）
-      cp.execFileSync('icacls', [f, '/inheritance:d'], { windowsHide: true });
-      cp.execFileSync('icacls', [f, '/remove:g', '*S-1-5-32-545', '*S-1-5-11'], { windowsHide: true });  // Users、Authenticated Users
+      cp.execFileSync('icacls', [f, '/inheritance:d'], { windowsHide: true, timeout: 8000 });
+      cp.execFileSync('icacls', [f, '/remove:g', '*S-1-5-32-545', '*S-1-5-11'], { windowsHide: true, timeout: 8000 });  // Users、Authenticated Users
     }
   } catch (e) { try { audit('warn', '收紧 ' + f + ' 权限失败：' + e.message); } catch (e2) {} }
+}
+// 启动时给多个敏感文件收紧权限不能走同步 spawn：本机实测每个 icacls/whoami 要 1 秒级，
+// 在 listen 回调里同步跑 4 个文件会把整个面板冻十几秒才回第一个请求。这里用异步子进程排队做，
+// 服务可以立刻监听；SID 缓存与同步 lockFile 共用，失败只记 warn，不拦启动。
+function execFileQuiet(cmd, args) {
+  return new Promise(resolve => {
+    try {
+      cp.execFile(cmd, args, { windowsHide: true, encoding: 'utf8', timeout: 8000 }, (err, so) => resolve({ err, out: String(so || '') }));
+    } catch (e) { resolve({ err: e, out: '' }); }
+  });
+}
+function lockFilesAsync(files) {
+  const list = (Array.isArray(files) ? files : [files]).filter(f => f && fs.existsSync(f));
+  if (!list.length) return Promise.resolve();
+  if (process.platform !== 'win32') {
+    for (const f of list) { try { fs.chmodSync(f, 0o600); } catch (e) {} }
+    return Promise.resolve();
+  }
+  const run = async () => {
+    let sid = lockFile._sid || '';
+    if (!sid) {
+      try {
+        const whoExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe');
+        const r = await execFileQuiet(whoExe, ['/user', '/fo', 'csv', '/nh']);
+        const m = !r.err && String(r.out).match(/S-1-5-\d+(?:-\d+)*/);
+        if (m) { sid = '*' + m[0]; lockFile._sid = sid; }
+      } catch (e) {}
+    }
+    const grants = ['*S-1-5-32-544:(F)', '*S-1-5-18:(F)'];
+    for (const f of list) {
+      if (!fs.existsSync(f)) continue;
+      try {
+        let r;
+        if (sid) r = await execFileQuiet('icacls', [f, '/inheritance:r', '/grant:r'].concat(grants).concat([sid + ':(F)']));
+        else {
+          r = await execFileQuiet('icacls', [f, '/inheritance:d']);
+          if (!r.err) r = await execFileQuiet('icacls', [f, '/remove:g', '*S-1-5-32-545', '*S-1-5-11']);
+        }
+        if (r && r.err) { try { audit('warn', '收紧 ' + f + ' 权限失败：' + (r.err.message || r.err)); } catch (e2) {} }
+      } catch (e) {}
+    }
+  };
+  const prev = lockFile._queue || Promise.resolve();
+  lockFile._queue = prev.then(run, run).catch(() => {});
+  return lockFile._queue;
 }
 function authEpochNow() {
   try { const s = fs.statSync(AUTH_F); return s.mtimeMs + ':' + s.size; } catch (e) { return 'none'; }
@@ -11062,7 +11117,8 @@ server.listen(PANEL_PORT, CFG.host, () => {
   // 开机把敏感文件权限收紧：Windows 上 chmod 去不掉从父目录继承的“所有人可读”ACE，
   // 会让 panel.token（管理员令牌）/ server.properties（含 rcon 密码）/ panel.auth.json（密码哈希）/ panel.config.json 落到任意本地用户可读。
   // lockFile 在 Windows 走 icacls 关继承只留 owner+管理员+SYSTEM，posix 收到 0600。幂等。
-  lockFile(TOKEN_F); lockFile(PROPS); lockFile(AUTH_F); lockFile(CONFIG_F);
+  // 异步收紧权限：这些文件创建后可能已经在盘上，放在后台队列跑，不阻塞事件循环和首屏响应。
+  lockFilesAsync([TOKEN_F, PROPS, AUTH_F, CONFIG_F]);
   // 开机自己打一遍：只读冒烟（3.30 起，见 bootSmoke 上方注释）+ 数据包状态 + jar 指纹。
   // 失败就挂到「安全」页和顶部告警条上，不让回归静悄悄过去。
   // MC_PANEL_NO_SELFTEST=1 只给测试/探针实例用：临时实例（跑完就删）不需要它；

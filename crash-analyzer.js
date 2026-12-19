@@ -80,7 +80,7 @@ function analyzeCrash(text, opts) {
         ? 'Mixin 注入失败：' + injector + ' 的 mixin 在 ' + target + ' 上没找到注入点'
         : 'Mixin 注入/转换失败',
       detail: [excMsg, failMsg, injector ? '注入来源：' + injector : '', target ? '被加载的模组：' + target : ''].filter(Boolean).join(' ｜ ')
-        || 'SpongeMixen/Mixin 在转换类时失败；常见于模组版本与服务端/加载器不匹配。',
+        || 'SpongeMixin/Mixin 在转换类时失败；常见于模组版本与服务端/加载器不匹配。',
       modId: injector || target || undefined,
       evidence: clean((t.match(/(?:Exception message|Caused by)[^\n]*/i) || [, ''])[0])
     });

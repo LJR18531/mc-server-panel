@@ -4007,6 +4007,87 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       'a=' + ta6 + ' b=' + tb6);
   } catch (e) { ok('pq-crypto 加密/解密临时文件按进程+随机后缀唯一命名（并发不再撞 EEXIST/误删对方临时文件），并严格校验文件头 size 为整数', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
+  // ---------- 2026-12-19 第七轮审查：BOM 快照脱敏/回滚、缺失 properties 留底、启动权限收紧不阻塞 ----------
+  try {
+    const vm7 = require('vm');
+    const base7 = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-bom7-'));
+    let r7 = null;
+    try {
+      const mk7 = (props7, hist7) => {
+        const cx7 = vm7.createContext({ fs, crypto, path, PROPS: props7, HIST_DIR: hist7, PW_MASK: '__MASK__',
+          DISPLAY_MASK_KEYS: ['rcon.password', 'level-seed'], SECRET_KEYS: ['rcon.password'],
+          PROP_HIST_ID_RE: /^[0-9][0-9a-zA-ZT.\-]{7,39}$/, isMaskKey: k => ['rcon.password', 'level-seed'].includes(String(k || '')),
+          json: (p7, d7) => { try { return JSON.parse(fs.readFileSync(p7, 'utf8')); } catch (e) { return d7; } },
+          lockFile() {}, memoClear() {}, audit() {} });
+        const md7 = (src.match(/^const maskDiff = .*$/m) || [''])[0] + '\n' + (src.match(/^const PROP_HIST_ID_RE = .*$/m) || [''])[0];
+        vm7.runInContext(md7 + '\n' + ['parsePropsText', 'readProps', 'propsDiff', 'redactPropsText', 'snapshotProps', 'restoreProps'].map(n => grab5(src, n)).join('\n'), cx7);
+        return cx7;
+      };
+      const props7 = path.join(base7, 'server.properties'), hist7 = path.join(base7, 'hist'); fs.mkdirSync(hist7);
+      fs.writeFileSync(props7, '\uFEFFrcon.password=TopSecret123\r\nmotd=hi\r\n');
+      const c7 = mk7(props7, hist7);
+      const sid7 = c7.snapshotProps('bom');
+      const snap7 = sid7 ? fs.readFileSync(path.join(hist7, sid7 + '.properties'), 'utf8') : '';
+      // 旧快照带 BOM 且只剩掩码时，回滚也要能识别占位符行并回填当前真实密码（不重复、不把掩码写回）
+      const oldId7 = '2026-12-19T01-02-03-000-bom7';
+      fs.writeFileSync(path.join(hist7, oldId7 + '.properties'), '\uFEFFmotd=old\r\nrcon.password=__MASK__\r\n');
+      fs.writeFileSync(path.join(hist7, oldId7 + '.json'), JSON.stringify({ id: oldId7, at: 1, note: 't', diff: null }));
+      fs.writeFileSync(props7, 'rcon.password=KeepMe456\r\nmotd=cur\r\n');
+      const rr7 = c7.restoreProps(oldId7);
+      const after7 = fs.readFileSync(props7, 'utf8');
+      r7 = { snapRedacted: !!sid7 && snap7.includes('rcon.password=__MASK__') && !snap7.includes('TopSecret123') && snap7.charCodeAt(0) !== 0xFEFF,
+        restoreOk: !!(rr7 && rr7.ok), noBom: after7.charCodeAt(0) !== 0xFEFF, pwOnce: (after7.match(/^rcon\.password=KeepMe456$/m) || []).length === 1,
+        noMask: !after7.includes('__MASK__') && after7.includes('motd=old') };
+    } finally { try { fs.rmSync(base7, { recursive: true, force: true }); } catch (e) {} }
+    ok('BOM 开头 server.properties 的历史快照也会先剥 BOM 再脱敏（首行 rcon.password 不再明文落盘），旧 BOM 快照回滚能识别掩码并正确回填当前密码',
+      !!r7 && r7.snapRedacted && r7.restoreOk && r7.noBom && r7.pwOnce && r7.noMask, JSON.stringify(r7));
+  } catch (e) { ok('BOM 开头 server.properties 的历史快照也会先剥 BOM 再脱敏（首行 rcon.password 不再明文落盘），旧 BOM 快照回滚能识别掩码并正确回填当前密码', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm7 = require('vm');
+    const base7m = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-selftest-miss7-'));
+    let r7m = null;
+    try {
+      const hist7m = path.join(base7m, 'hist'); fs.mkdirSync(hist7m);
+      const props7m = path.join(base7m, 'server.properties');
+      const sid7m = '2026-12-19T02-03-04-000-miss7';
+      fs.writeFileSync(path.join(hist7m, sid7m + '.properties'), 'motd=restored\nmax-players=20\n');
+      fs.writeFileSync(path.join(hist7m, sid7m + '.json'), JSON.stringify({ id: sid7m, at: 1, note: 't', diff: null }));
+      const cx7m = vm7.createContext({ fs, crypto, path, PROPS: props7m, HIST_DIR: hist7m, PW_MASK: '__MASK__',
+        DISPLAY_MASK_KEYS: ['rcon.password', 'level-seed'], SECRET_KEYS: ['rcon.password'],
+        PROP_HIST_ID_RE: /^[0-9][0-9a-zA-ZT.\-]{7,39}$/, isMaskKey: k => ['rcon.password', 'level-seed'].includes(String(k || '')),
+        json: (p7, d7) => { try { return JSON.parse(fs.readFileSync(p7, 'utf8')); } catch (e) { return d7; } },
+        lockFile() {}, memoClear() {}, audit() {} });
+      const md7m = (src.match(/^const maskDiff = .*$/m) || [''])[0] + '\n' + (src.match(/^const PROP_HIST_ID_RE = .*$/m) || [''])[0];
+      vm7.runInContext(md7m + '\n' + ['parsePropsText', 'readProps', 'propsDiff', 'redactPropsText', 'snapshotProps', 'restoreProps'].map(n => grab5(src, n)).join('\n'), cx7m);
+      const res7m = cx7m.restoreProps(sid7m);
+      r7m = { ok: !!(res7m && res7m.ok), exists: fs.existsSync(props7m), txt: fs.existsSync(props7m) ? fs.readFileSync(props7m, 'utf8') : '' };
+    } finally { try { fs.rmSync(base7m, { recursive: true, force: true }); } catch (e) {} }
+    ok('当前 server.properties 不存在时也能回滚历史快照（留底按空内容记，不再被“回滚前留底失败”误拦），写出快照正文',
+      !!r7m && r7m.ok && r7m.exists && r7m.txt.includes('motd=restored') && r7m.txt.includes('max-players=20'), JSON.stringify(r7m));
+  } catch (e) { ok('当前 server.properties 不存在时也能回滚历史快照（留底按空内容记，不再被“回滚前留底失败”误拦），写出快照正文', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+  try {
+    const vm7 = require('vm');
+    const lock7 = path.join(os.tmpdir(), 'mcpanel-lock7-' + process.pid + '.txt');
+    fs.writeFileSync(lock7, 'x');
+    const calls7 = []; let who7 = 0;
+    const cp7 = { execFileSync: (exe, args) => {
+      if (/whoami\.exe$/i.test(exe)) { who7++; calls7.push('whoami'); return 'USER,"S-1-5-21-99-7"\r\n'; }
+      calls7.push('icacls ' + args.join(' ')); return '';
+    } };
+    const cx7l = vm7.createContext({ fs, cp: cp7, process: { platform: 'win32', env: { SystemRoot: 'C:\\Windows' } }, path, audit: () => {} });
+    vm7.runInContext(grab5(src, 'lockFile'), cx7l);
+    const lf7 = cx7l.lockFile;
+    lf7(lock7); lf7(lock7); lf7(lock7);
+    try { fs.unlinkSync(lock7); } catch (e) {}
+    const lockFnSrc7 = grab5(src, 'lockFile');
+    ok('lockFile 缓存当前用户 SID（四文件启动不再重复 spawn whoami）并给 whoami/icacls 加超时；启动收紧权限改异步队列，不再阻塞 listen 回调',
+      who7 === 1 && lf7._sid === '*S-1-5-21-99-7' && calls7.filter(x => x.startsWith('icacls ')).length === 3 &&
+        /timeout: 8000/.test(lockFnSrc7) && (lockFnSrc7.match(/lockFile\._sid/g) || []).length >= 2 &&
+        /lockFilesAsync\(\[TOKEN_F, PROPS, AUTH_F, CONFIG_F\]\)/.test(src) && !/lockFile\(TOKEN_F\); lockFile\(PROPS\); lockFile\(AUTH_F\); lockFile\(CONFIG_F\);/.test(src) &&
+        /function lockFilesAsync\(files\)/.test(src),
+      'who=' + who7 + ' calls=' + calls7.length + ' sid=' + lf7._sid);
+  } catch (e) { ok('lockFile 缓存当前用户 SID（四文件启动不再重复 spawn whoami）并给 whoami/icacls 加超时；启动收紧权限改异步队列，不再阻塞 listen 回调', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&
