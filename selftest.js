@@ -1878,14 +1878,25 @@ process.on('unhandledRejection', crash);
       for (const k of ['MC_PANEL_SERVER', 'MC_PANEL_BACKUPS', 'MC_PANEL_CLIENT_PACKS', 'MC_PANEL_ASSET_JAR', 'MC_PANEL_HOST',
         'MC_PANEL_HOSTS', 'MC_PANEL_START', 'MC_PANEL_XMX', 'MC_PANEL_PASSWORD_FILE']) delete env10[k];
       const c10 = cp.spawn(process.execPath, [path.join(T10, 'server-panel.js'), '--server', S10], { env: env10, stdio: 'ignore' });
-      await new Promise(r => setTimeout(r, 2600));
       const call10 = (method, pth, body) => new Promise(rs => {
         const data = body ? JSON.stringify(body) : null;
-        const q = http.request({ host: '127.0.0.1', port: P10, path: pth, method,
+        const q = http.request({ host: '127.0.0.1', port: P10, path: pth, method, agent: false,
           headers: Object.assign({ 'x-panel-token': TK10, 'Content-Type': 'application/json' }, data ? { 'Content-Length': Buffer.byteLength(data) } : {}) },
           s => { let b = ''; s.on('data', d => { b += d; }); s.on('end', () => { let j = {}; try { j = JSON.parse(b); } catch (e) {} rs({ status: s.statusCode, j, text: b }); }); });
-        q.on('error', e => rs({ status: 0, j: { error: e.message }, text: String(e.message) })); if (data) q.write(data); q.end();
+        q.on('error', e => rs({ status: 0, j: { error: e.message }, text: String(e.message) }));
+        q.setTimeout(5000, () => { q.destroy(); rs({ status: 0, j: { error: 'timeout' }, text: 'timeout' }); });
+        if (data) q.write(data); q.end();
       });
+      // 同 3.51.3：新拷贝到 temp 的 server-panel.js 冷启动可能被系统扫描拖慢，固定 2.6 秒等待会偶发误报
+      let ready10 = false;
+      const dl10 = Date.now() + 45000;
+      while (Date.now() < dl10) {
+        if (c10.exitCode !== null) throw new Error('临时实例提前退出（exit=' + c10.exitCode + '）');
+        const pr10 = await call10('GET', '/api/jobs');
+        if (pr10.status === 200) { ready10 = true; break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!ready10) throw new Error('临时实例 45 秒内没起来（端口 ' + P10 + '）');
       const runAt = Date.now() + 3600000;
       const mk = await call10('POST', '/api/jobs', { action: 'save', job: { name: '自动解封 zztemp', kind: 'once', runAt, cmds: ['pardon zztemp'], tag: 'tempban:zztemp' } });
       const list1 = await call10('GET', '/api/bans');
@@ -4117,6 +4128,18 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       ui8.includes("d.reverseSubpath?(d.basePath?'是 · '+esc(d.basePath):'是'):'否'") &&
       !ui8.includes("d.reverseSubpath?('是 · '+esc(d.basePath||'')||'是'):'否'"), '检查 loadDeploy 模板');
   } catch (e) { ok('部署信息页的反代子路径显示不再被 || 优先级吞掉：有 basePath 显示「是 · 路径」（已转义），没有 basePath 显示「是」而不是「是 · 」', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
+
+  // ---------- 2026-12-19 第九轮审查：内联 onclick 参数的 JS 字符串转义 ----------
+  try {
+    const ui9 = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+    ok('内联 onclick 的 JS 字符串参数统一用 jslit（不再用只做 HTML 转义的 esc；&#39; 会被属性解码回单引号截断/注入 JS 串），模组市场无结果提示也转义',
+      !/<[^>]*onclick="[^"]*'\+esc\(/.test(ui9) &&
+      ui9.includes("esc(r.note||'没搜到兼容当前版本的结果") &&
+      (ui9.match(/jslit\(p\.id\)/g) || []).length >= 2 &&
+      ui9.includes("jslit(k)+'\\')") &&
+      ui9.includes("jslit(it.projectId||it.id||it.project_id)"),
+      '仍有内联 onclick 用 esc 拼 JS 串');
+  } catch (e) { ok('内联 onclick 的 JS 字符串参数统一用 jslit（不再用只做 HTML 转义的 esc；&#39; 会被属性解码回单引号截断/注入 JS 串），模组市场无结果提示也转义', false, '抛错 ' + String(e.message || e).slice(0, 100)); }
 
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',

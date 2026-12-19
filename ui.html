@@ -3459,7 +3459,7 @@ async function loadRconSupport(){
       const otherInstalled=r.installed.length>0&&!selfInstalled;
       const act=selfInstalled?'<span class="tag o">已安装</span>'
         :(otherInstalled?'<button class="b sm" disabled title="plugins/ 里已有另一个 RCON 插件，两个同时开会抢端口；先删旧的">先删旧的</button>'
-          :(p.auto?'<button class="b sm go" onclick="rconInstall(\''+esc(p.id)+'\',this)">安装到 plugins/</button>':'<span class="tag y">手动下载</span>'));
+          :(p.auto?'<button class="b sm go" onclick="rconInstall(\''+jslit(p.id)+'\',this)">安装到 plugins/</button>':'<span class="tag y">手动下载</span>'));
       return '<tr><td><b>'+esc(p.name)+'</b><div class="hint" style="margin:0">'+esc(p.loader||'')+'</div></td>'+
       '<td>'+esc(p.version)+'<div class="hint" style="margin:0">'+esc(p.game)+'</div></td>'+
       '<td>'+esc(p.license||'')+'</td><td class="hint" style="max-width:320px;margin:0">'+esc(p.note||'')+'</td>'+
@@ -4099,12 +4099,12 @@ async function marketSearch(){
 }
 function renderMarket(r){
  const items=r.items||[];
- if(!items.length){$('mresults').innerHTML='<p class="hint">'+(r.note||'没搜到兼容当前版本的结果。换个名字，或把「模组」改成「插件」再试。')+'</p>';return;}
+ if(!items.length){$('mresults').innerHTML='<p class="hint">'+esc(r.note||'没搜到兼容当前版本的结果。换个名字，或把「模组」改成「插件」再试。')+'</p>';return;}
  $('mresults').innerHTML='<table class="srt"><tr><th>名称</th><th>说明</th><th>下载</th><th>操作</th></tr>'+
   items.map(it=>'<tr><td><b>'+esc(it.title||it.name||it.slug)+'</b><div class="hint" style="margin:0">'+esc(it.slug||'')+' · '+esc(it.source||r.source||'')+'</div></td>'+
    '<td>'+esc(String(it.description||'').slice(0,180))+'</td><td>'+esc(String(it.downloads||0))+'</td>'+
-   '<td><button class="b go sm" onclick="marketStage(\''+esc(it.source||r.source||'modrinth')+'\',\''+esc(it.projectId||it.id||it.project_id)+'\',false)">取回预检</button> '+
-   '<button class="b sm" onclick="marketStage(\''+esc(it.source||r.source||'modrinth')+'\',\''+esc(it.projectId||it.id||it.project_id)+'\',true)">取回并安装</button></td></tr>').join('')+'</table>';
+   '<td><button class="b go sm" onclick="marketStage(\''+jslit(it.source||r.source||'modrinth')+'\',\''+jslit(it.projectId||it.id||it.project_id)+'\',false)">取回预检</button> '+
+   '<button class="b sm" onclick="marketStage(\''+jslit(it.source||r.source||'modrinth')+'\',\''+jslit(it.projectId||it.id||it.project_id)+'\',true)">取回并安装</button></td></tr>').join('')+'</table>';
 }
 async function marketStage(source,projectId,auto){
  const row=MARKET_ITEMS.find(x=>(x.projectId||x.id||x.project_id)===projectId)||{};
@@ -4543,7 +4543,7 @@ async function loadRealIp(){
     h+='<div class="row" style="flex-wrap:wrap"><span class="tag o">已装 '+esc(r.mods.installed.map(x=>x.name||x.file).join('、'))+'</span><span class="hint" style="margin:0">重启服务端后生效；frp 必须发 PROXY v2，否则直连会失败。</span></div>';
    }else if(r.mods.recommended){
     const p=r.mods.recommended;
-    h+='<div class="row"><button class="b go" onclick="realipInstall(\''+esc(p.id)+'\',this)">安装 '+esc(p.name)+' '+esc(p.version)+'</button>'+
+    h+='<div class="row"><button class="b go" onclick="realipInstall(\''+jslit(p.id)+'\',this)">安装 '+esc(p.name)+' '+esc(p.version)+'</button>'+
       '<a href="'+esc(p.url)+'" target="_blank" rel="noopener" style="color:var(--acc)">项目页</a>'+
       '<span class="hint" style="margin:0">'+esc(p.license||'')+' · '+esc(p.games||'')+'</span></div>';
    }else h+='<p class="hint" style="color:var(--warn)">这个加载器没有匹配的真实 IP 模组；看下面矩阵。</p>';
@@ -6428,7 +6428,7 @@ function paintPins(){
   if(!row&&pins.length){row=document.createElement('div');row.id='pinrow';row.className='row';row.style.cssText='margin-bottom:6px;gap:var(--sp-1)';nav.insertBefore(row,nav.firstChild);}
   if(row){ row.innerHTML=(pins.length?'<span class="navg" style="padding:0 4px">固定</span>':'')+pins.map(k=>{
       const tb=TABS.find(x=>x[0]===k); return '<button class="b sm" data-go="'+esc(k)+'" style="padding:2px 8px;font-size:var(--fs-1)">'+esc(tb?tb[1]:k)
-        +'<span class="pinb" onclick="event.stopPropagation();unpin(\''+esc(k)+'\')" title="取消钉住">'+ico('close')+'</span></button>';}).join(''); }
+        +'<span class="pinb" onclick="event.stopPropagation();unpin(\''+jslit(k)+'\')" title="取消钉住">'+ico('close')+'</span></button>';}).join(''); }
   // 给每个导航按钮挂一颗"钉住"图标（DOM 节点，不动原来的 innerHTML 结构）
   [...nav.querySelectorAll('button[data-k]')].forEach(bt=>{
     const k=bt.dataset.k; if(bt.querySelector('.pinb'))return;
@@ -6753,7 +6753,7 @@ async function loadGivens(){
       +'<i class="st"></i>'
       +'<span class="mono" style="width:78px;flex:none">'+esc(new Date(x.at).toLocaleTimeString('zh-CN',{hour12:false}))+'</span>'
       +'<code>'+esc(x.cmd)+'</code>'+(x.ok?'':'<span class="tag r">没成功</span>')
-      +'<button class="b sm" style="margin-left:auto" onclick="refillGive(\''+esc(String(x.cmd).replace(/[\x27"\\]/g,''))+'\')">填回表单</button></div>').join('')
+      +'<button class="b sm" style="margin-left:auto" onclick="refillGive(\''+jslit(String(x.cmd))+'\')">填回表单</button></div>').join('')
       :emptyBox('gift','还没有发放记录',esc(r.note||'在上面点一张物品卡片发出去，这里就会留一条台账。'));
   }catch(e){box.innerHTML='<p class="hint" style="color:var(--err)">读不到台账：'+esc(e.message)+'</p>';}
 }
