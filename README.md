@@ -2,6 +2,8 @@
 
 当前版本：0.9beta
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 给 Minecraft 服务端用的本地管理面板：**零 npm 依赖**；可以装 Node 跑源码，也可以用下面的免安装包直接双击。
 状态总览、实时日志、聊天审计、在线玩家批量操作、背包/末影箱（带物品贴图与中文名）、物品发放、
 假人与传送向导、备份与恢复清单、定时任务（每周/一次性/执行历史）、模组安装记录与一键回滚、安全体检、审计日志、接口自检 —— 全部在一个页面里。
@@ -214,4 +216,6 @@ Spigot / Bukkit / **Mohist / Arclight / Magma / Plazma** / 原版 / **Canvas（�
 **改面板代码请连这条一起跑**，并在 `CHANGELOG.md` 顶部加一条、升 `VERSION`。
 
 ## 许可
-MIT，见 `LICENSE`。
+**MIT + NO CLAUDE License（MITNC-1.0）**，全文见 `LICENSE`：除 Anthropic, PBC 及其关联方、代表其行事的员工/代理，以及 Claude、Claude Code、ClaudeBot 等产品外，其他人可自由使用、修改、分发和商用；上述排除对象不获任何授权（含文本与数据挖掘）。
+
+MITNC 属于 **source-available（源代码可用）** 许可证，不是 OSI 开源许可证；第三方依赖与上游代码仍沿用各自原许可证。
