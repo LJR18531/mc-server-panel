@@ -4700,6 +4700,73 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       JSON.stringify({ ok: d17ok, bad: d17bad }));
   } catch (e) { ok('磁盘占用接口的 statfs 失败（目录卸载/盘符消失/无权限）时返回 -1 而不是抛错让 /api/disk 500；页面如实提示读不到，正常时仍正确换算 GB', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
 
+  // ---------- 2026-12-26 第十八轮：PROXY 已开启后的面板适配 + Hyper Login 非纯数字密码 ----------
+  try {
+    const vm18 = require('vm');
+    const cx18 = vm18.createContext({});
+    vm18.runInContext(grab5(src, 'parseHaproxyCompatConfigText'), cx18);
+    const hc18 = cx18.parseHaproxyCompatConfigText('\uFEFF# cfg\n[general]\n\tenabled = true\n\trequire_proxy_protocol = true\n\ttrusted_proxies = ["127.0.0.1/32", "::1/128"]\n\tlog_connections = false\n\tkick_message = "This server requires a proxy connection."\n');
+    const hc18off = cx18.parseHaproxyCompatConfigText('[general]\nenabled = false\n');
+    ok('HAProxyCompat 状态读取真配置：enabled / require_proxy_protocol / trusted_proxies / log_connections / kick_message 都能解析，BOM 与制表符不影响结果',
+      hc18.enabled === true && hc18.requireProxy === true && hc18.trustedProxies.join(',') === '127.0.0.1/32,::1/128' &&
+        hc18.logConnections === false && hc18.kickMessage === 'This server requires a proxy connection.' &&
+        hc18.found.enabled === true && hc18.found.requireProxy === true &&
+        hc18off.enabled === false && hc18off.requireProxy === false,
+      JSON.stringify({ hc18, hc18off }));
+  } catch (e) { ok('HAProxyCompat 状态读取真配置：enabled / require_proxy_protocol / trusted_proxies / log_connections / kick_message 都能解析，BOM 与制表符不影响结果', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const ZL18 = require('./zip-lite.js');
+    const clsPath = 'xyz/atmerek/haproxycompat/neoforge/HAProxyCompatNeoForge.class';
+    const raw18 = Buffer.concat([
+      Buffer.from([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 65, 0, 3]),
+      Buffer.from([1, 0, 6]), Buffer.from('COMMON'),
+      Buffer.from([1, 0, 3]), Buffer.from('foo'),
+      Buffer.from([0x00, 0x21, 0, 0])
+    ]);
+    const fixed18 = ZL18.patchNeoForge263Class(raw18);
+    const utf18 = ZL18.classUtf8s(fixed18);
+    const tmp18 = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel18-'));
+    const up18 = path.join(tmp18, 'up.jar'), out18 = path.join(tmp18, 'patched.jar');
+    ZL18.writeZip(up18, [{ name: clsPath, data: raw18 }, { name: 'META-INF/MANIFEST.MF', data: Buffer.from('Manifest-Version: 1.0\r\n') }]);
+    const stUp18 = ZL18.haproxyCompatJarState(up18);
+    const stOut18 = ZL18.patchHAProxyCompatNeoForge263(up18, out18);
+    const zOut18 = ZL18.open(out18);
+    ok('HAProxyCompat 的 NeoForge 26.3 自动修复纯 JS 实现：只把 class 常量池 COMMON 改成 STARTUP，重打包后的 jar 仍能读回且其它条目原样；已是 STARTUP 的不会二次改动',
+      utf18.includes('STARTUP') && !utf18.includes('COMMON') && stUp18.broken === true && stUp18.patched === false &&
+        stOut18.patched === true && stOut18.broken === false && zOut18.read(clsPath).equals(fixed18) &&
+        ZL18.haproxyCompatJarState(out18).configTypes.join(',') === 'STARTUP' &&
+        /patchHAProxyCompatNeoForge263/.test(src) && /needNeoPatch/.test(src) && /neoforge263-patched\.jar/.test(src),
+      JSON.stringify({ types: utf18, up: stUp18, out: stOut18 }));
+    try { fs.rmSync(tmp18, { recursive: true, force: true }); } catch (e) {}
+  } catch (e) { ok('HAProxyCompat 的 NeoForge 26.3 自动修复纯 JS 实现：只把 class 常量池 COMMON 改成 STARTUP，重打包后的 jar 仍能读回且其它条目原样；已是 STARTUP 的不会二次改动', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm18 = require('vm');
+    const cx18 = vm18.createContext({ crypto: require('crypto'), Buffer });
+    vm18.runInContext([grab5(src, 'offlineUUID'), grab5(src, 'uuidInts'), grab5(src, 'hyperKeyForName'),
+      grab5(src, 'hyperPwError'), grab5(src, 'hyperPwCmd'), grab5(src, 'parseHyperPwOut'), grab5(src, 'genHyperPw')].join('\n'), cx18);
+    const hk18 = cx18.hyperKeyForName('LJR');
+    const cmd18 = cx18.hyperPwCmd('LJR', 'MC2026_SERVER');
+    const ok18 = cx18.parseHyperPwOut('Storage minecraft:xhl has the following contents: "MC2026_SERVER"');
+    const no18 = cx18.parseHyperPwOut('Found no elements matching line_abc');
+    const gp18 = cx18.genHyperPw();
+    ok('Hyper Login 密码规则：支持大写字母+数字+下划线（4-24 位），保留纯数字兼容，拒绝小写/空格/符号；命令存储键用离线 UUID 的 4 个有符号 int 拼接，回文解析正确',
+      cx18.hyperPwError('MC2026_SERVER') === '' && cx18.hyperPwError('123456') === '' &&
+        !!cx18.hyperPwError('abcdef') && !!cx18.hyperPwError('bad pass') && !!cx18.hyperPwError('AB') &&
+        hk18.key === '1271939723-150192157-1808259684131746449' &&
+        cmd18.includes('line_1271939723-150192157-1808259684131746449') && cmd18.includes('psw_saved:"MC2026_SERVER"') &&
+        ok18.exists === true && ok18.pw === 'MC2026_SERVER' && no18.exists === false &&
+        /^[A-Z0-9]{10}$/.test(gp18) && /[A-Z]/.test(gp18) && /[0-9]/.test(gp18),
+      JSON.stringify({ key: hk18.key, cmd: cmd18.slice(0, 90), ok18, no18, gp18 }));
+  } catch (e) { ok('Hyper Login 密码规则：支持大写字母+数字+下划线（4-24 位），保留纯数字兼容，拒绝小写/空格/符号；命令存储键用离线 UUID 的 4 个有符号 int 拼接，回文解析正确', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  ok('密码页与登录密码接口接入 Hyper Login：支持非纯数字、能设置/查询/重置/查名单，安全体检不再拿 login_pack 的 mcpanel_auth_guard 误报；PROXY 配置与 HAProxyCompat 状态也会反映到页面',
+    /function authBackendInfo/.test(src) && /if \(auth\.kind === 'hyper'\)/.test(src) && /hyperPasswordHolders/.test(src) &&
+      /psw_saved/.test(src) && /if \(authK\.kind === 'hyper'\) \{[\s\S]{0,2000}旧的登录护栏 mcpanel_auth_guard/.test(src) &&
+      /adminsWithPw: hs\.filter\(h => h\.known && opNames\.has/.test(src) &&
+      /if \(hcMods\.length\) modEnabled = hcCfg\.exists/.test(src) && /require_proxy_protocol/.test(src) &&
+      page.text.includes("kind==='hyper'") && page.text.includes('大写字母 A-Z') && page.text.includes('require_proxy_protocol=') &&
+      page.text.includes('26.3 自动修复后安装'),
+    'authBackendInfo / hyper 分支 / securityChecks 分支 / HAProxyCompat 配置状态 / 页面适配都在');
+
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
   ok('起外部程序一律带 error 监听（没有回调的 cp.exec 遇到 ENOENT 会把整个面板崩掉）',
     !/cp\.exec\('start "MC Server"/.test(src) && !/cp\.exec\('start ""/.test(src) &&

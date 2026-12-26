@@ -210,4 +210,144 @@ function readTextEntry(file, re) {
   return { text: '', name: '' };
 }
 
-module.exports = { open, extractTo, safeJoin, findNames, readTextEntry };
+// ---- 最小的 ZIP 重打包 + HAProxyCompat 的 NeoForge 26.3 修复 ----
+// 上游 HAProxyCompat 1.1.0 的 NeoForge 类引用了 NeoForge 26.3 已删掉的 ModConfig.Type.COMMON，
+// 模组构造时直接 NoSuchFieldError 让整个服务端起不来。修复只需要把那个 class 常量池里的
+// COMMON 改成 STARTUP（字符串长 1 字节，其余条目和资源原样保留）——这里用纯 JS 做同一件事，
+// 这样面板的「一键安装真实 IP 模组」在 Windows/Linux 上都不依赖 python。
+const HA_PROXY_NEOFORGE_CLASS = 'xyz/atmerek/haproxycompat/neoforge/HAProxyCompatNeoForge.class';
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function classUtf8s(raw) {
+  if (!Buffer.isBuffer(raw) || raw.length < 10 || raw.readUInt32BE(0) !== 0xCAFEBABE) throw new Error('不是 Java class 文件');
+  const count = raw.readUInt16BE(8), out = [];
+  let p = 10;
+  for (let i = 1; i < count; i++) {
+    if (p >= raw.length) throw new Error('class 常量池被截断');
+    const tag = raw[p++];
+    if (tag === 1) {
+      if (p + 2 > raw.length) throw new Error('class 常量池被截断');
+      const n = raw.readUInt16BE(p); p += 2;
+      if (p + n > raw.length) throw new Error('class 常量池被截断');
+      out.push(raw.toString('utf8', p, p + n)); p += n;
+    } else if (tag === 3 || tag === 4) { if (p + 4 > raw.length) throw new Error('class 常量池被截断'); p += 4; }
+    else if (tag === 5 || tag === 6) { if (p + 8 > raw.length) throw new Error('class 常量池被截断'); p += 8; i++; }
+    else if (tag === 7 || tag === 8 || tag === 16 || tag === 19 || tag === 20) { if (p + 2 > raw.length) throw new Error('class 常量池被截断'); p += 2; }
+    else if (tag === 9 || tag === 10 || tag === 11 || tag === 12 || tag === 17 || tag === 18) { if (p + 4 > raw.length) throw new Error('class 常量池被截断'); p += 4; }
+    else if (tag === 15) { if (p + 3 > raw.length) throw new Error('class 常量池被截断'); p += 3; }
+    else throw new Error('不认识的 class 常量池标签 ' + tag);
+  }
+  return out;
+}
+// 只做一件事：把常量池里 COMMON/CLIENT/SERVER 这三个旧配置类型替换成 STARTUP。
+// 只有恰好命中 COMMON 一个才放行（和 proxy-v2/patch_haproxycompat.py 同一口径），避免把不明 jar 改坏。
+function patchNeoForge263Class(raw) {
+  if (!Buffer.isBuffer(raw) || raw.length < 10 || raw.readUInt32BE(0) !== 0xCAFEBABE) throw new Error('不是 Java class 文件');
+  const count = raw.readUInt16BE(8);
+  let p = 10, i = 1;
+  const head = Buffer.from(raw.subarray(0, 10));
+  const parts = [], changes = [];
+  while (i < count) {
+    if (p >= raw.length) throw new Error('class 常量池被截断');
+    const tag = raw[p++];
+    if (tag === 1) {
+      if (p + 2 > raw.length) throw new Error('class 常量池被截断');
+      const n = raw.readUInt16BE(p); p += 2;
+      if (p + n > raw.length) throw new Error('class 常量池被截断');
+      let s = raw.subarray(p, p + n); p += n;
+      if (s.equals(Buffer.from('COMMON')) || s.equals(Buffer.from('CLIENT')) || s.equals(Buffer.from('SERVER'))) {
+        changes.push(s.toString('utf8')); s = Buffer.from('STARTUP');
+      }
+      const h = Buffer.alloc(3); h[0] = 1; h.writeUInt16BE(s.length, 1);
+      parts.push(h, Buffer.from(s));
+    } else if (tag === 3 || tag === 4) { parts.push(Buffer.from([tag]), raw.subarray(p, p + 4)); p += 4; }
+    else if (tag === 5 || tag === 6) { parts.push(Buffer.from([tag]), raw.subarray(p, p + 8)); p += 8; i++; }
+    else if (tag === 7 || tag === 8 || tag === 16 || tag === 19 || tag === 20) { parts.push(Buffer.from([tag]), raw.subarray(p, p + 2)); p += 2; }
+    else if (tag === 9 || tag === 10 || tag === 11 || tag === 12 || tag === 17 || tag === 18) { parts.push(Buffer.from([tag]), raw.subarray(p, p + 4)); p += 4; }
+    else if (tag === 15) { parts.push(Buffer.from([tag]), raw.subarray(p, p + 3)); p += 3; }
+    else throw new Error('不认识的 class 常量池标签 ' + tag);
+    if (p > raw.length) throw new Error('class 常量池被截断');
+    i++;
+  }
+  if (changes.length !== 1 || changes[0] !== 'COMMON') throw new Error('class 常量池里的配置类型不是预期的 COMMON：' + (changes.join(',') || '无'));
+  parts.push(raw.subarray(p));
+  return Buffer.concat([head, ...parts]);
+}
+// 读取 jar 里 HAProxyCompat 的 NeoForge 类用到的配置类型；给面板显示"上游原版会崩/已是修复版"。
+function haproxyCompatJarState(file) {
+  try {
+    const z = open(file);
+    if (!z.has(HA_PROXY_NEOFORGE_CLASS)) return { ok: false, classFound: false, configTypes: [], patched: false, broken: false };
+    const raw = z.read(HA_PROXY_NEOFORGE_CLASS, 2 * 1024 * 1024);
+    if (!raw) return { ok: false, classFound: false, configTypes: [], patched: false, broken: false };
+    const types = classUtf8s(raw).filter(s => ['COMMON', 'CLIENT', 'SERVER', 'STARTUP', 'LOCAL', 'SYNCED'].includes(s));
+    return { ok: true, classFound: true, configTypes: [...new Set(types)], patched: types.includes('STARTUP') && !types.includes('COMMON'), broken: types.includes('COMMON') };
+  } catch (e) { return { ok: false, classFound: false, configTypes: [], patched: false, broken: false, error: String(e.message || e) }; }
+}
+function writeZip(file, entries, date) {
+  const d = date || new Date();
+  const dosTime = ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((d.getSeconds() >> 1) & 31);
+  const dosDate = (((Math.max(1980, d.getFullYear()) - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31);
+  const local = [], central = [];
+  let off = 0;
+  for (const e of entries) {
+    const name = Buffer.from(String(e.name).replace(/\\/g, '/'), 'utf8');
+    const isDir = !!e.dir || e.name.endsWith('/');
+    const data = isDir ? Buffer.alloc(0) : Buffer.from(e.data || []);
+    const method = isDir || data.length === 0 ? 0 : 8;
+    const comp = method === 8 ? zlib.deflateRawSync(data, { level: 9 }) : data;
+    const crc = crc32(data);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(SIG_LH, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(method, 8);
+    lh.writeUInt16LE(dosTime, 10); lh.writeUInt16LE(dosDate, 12); lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(name.length, 26); lh.writeUInt16LE(0, 28);
+    local.push(lh, name, comp);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(SIG_CD, 0); ch.writeUInt16LE(0x031E, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8);
+    ch.writeUInt16LE(method, 10); ch.writeUInt16LE(dosTime, 12); ch.writeUInt16LE(dosDate, 14); ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(data.length, 24); ch.writeUInt16LE(name.length, 28);
+    ch.writeUInt16LE(0, 30); ch.writeUInt16LE(0, 32); ch.writeUInt16LE(0, 34); ch.writeUInt16LE(0, 36);
+    ch.writeUInt32LE(isDir ? 0x10 : 0, 38); ch.writeUInt32LE(off, 42);
+    central.push(ch, name);
+    off += lh.length + name.length + comp.length;
+  }
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(SIG_EOCD, 0); eocd.writeUInt16LE(0, 4); eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(off, 16); eocd.writeUInt16LE(0, 20);
+  fs.writeFileSync(file, Buffer.concat([...local, cd, eocd]));
+}
+function patchHAProxyCompatNeoForge263(src, dst) {
+  const z = open(src);
+  if (!z.has(HA_PROXY_NEOFORGE_CLASS)) throw new Error('jar 里没有 HAProxyCompat 的 NeoForge 类，可能不是预期版本');
+  const entries = [];
+  let hit = false;
+  for (const name of z.names()) {
+    const it = z.entries.get(name);
+    if (it && it.dir) { entries.push({ name, dir: true }); continue; }
+    let data = z.read(name, 64 * 1024 * 1024);
+    if (name === HA_PROXY_NEOFORGE_CLASS) { data = patchNeoForge263Class(data); hit = true; }
+    entries.push({ name, data });
+  }
+  if (!hit) throw new Error('没找到要修复的 NeoForge 类');
+  writeZip(dst, entries);
+  const chk = haproxyCompatJarState(dst);
+  if (!chk.patched || chk.broken) throw new Error('重打包后的 jar 校验没通过');
+  return chk;
+}
+
+module.exports = { open, extractTo, safeJoin, findNames, readTextEntry,
+  classUtf8s, patchNeoForge263Class, haproxyCompatJarState, patchHAProxyCompatNeoForge263, writeZip };

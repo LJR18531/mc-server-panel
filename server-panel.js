@@ -155,7 +155,7 @@ const REALIP_MODS = [
   { id: 'haproxycompat', name: 'HAProxyCompat', projectId: 'qepfBTp0', version: '1.1.0',
     games: '1.21–1.21.11 / 26.1–26.3', loaders: ['neoforge', 'fabric'], license: 'GPL-3.0-or-later', auto: true,
     url: 'https://modrinth.com/mod/haproxycompat',
-    note: '明确支持 FRP / nginx / HAProxy / Traefik；26.3 优先选这个。' },
+    note: '明确支持 FRP / nginx / HAProxy / Traefik；NeoForge 26.3 一键安装时面板会自动修复上游 1.1.0 的 COMMON 配置类型崩溃问题。' },
   { id: 'proxy-protocol-support', name: 'Proxy Protocol Support', projectId: 'mfONdVnp', version: '1.2.2-fabric',
     games: '26.1–26.3（Fabric）', loaders: ['fabric', 'forge', 'quilt'], license: 'MIT', auto: true,
     url: 'https://modrinth.com/mod/proxy-protocol-support',
@@ -1650,6 +1650,58 @@ function bungeeProxyProtocolState() {
   const m = txt.match(/^\s*proxy_protocol\s*:\s*(true|false)\b/mi);
   return { exists: true, enabled: !!(m && m[1].toLowerCase() === 'true'), found: !!m, file: f };
 }
+// HAProxyCompat 1.1.0 的启动配置（config/haproxycompat-startup.toml）。
+// 以前面板只看到 mods 里有 haproxycompat 的 jar 就报"已启用"，既不管配置里 enabled 是不是 false，
+// 也不管 require_proxy_protocol / trusted_proxies，更不知道 NeoForge 26.3 上上游 1.1.0 会因
+// ModConfig.Type.COMMON 直接崩服。下面把这几件事读出来，状态和按钮文案才算说真话。
+function parseHaproxyCompatConfigText(text) {
+  const out = { enabled: false, requireProxy: false, trustedProxies: [], logConnections: false, kickMessage: '',
+    found: { enabled: false, requireProxy: false, trustedProxies: false, logConnections: false, kickMessage: false } };
+  const parseVal = raw => {
+    const s = String(raw || '').trim();
+    if (s.startsWith('"')) {
+      const m = s.match(/^"((?:[^"\\]|\\.)*)"/);
+      return m ? m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\') : '';
+    }
+    if (s.startsWith('[')) {
+      const end = s.lastIndexOf(']');
+      const body = end > 0 ? s.slice(1, end) : '';
+      return (body.match(/"(?:[^"\\]|\\.)*"/g) || []).map(x => x.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
+    }
+    if (/^true$/i.test(s)) return true;
+    if (/^false$/i.test(s)) return false;
+    if (/^-?\d+$/.test(s)) return +s;
+    return s;
+  };
+  for (const line of String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t[0] === '#' || t[0] === '[') continue;
+    const m = t.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
+    if (!m) continue;
+    const k = m[1].toLowerCase(), v = parseVal(m[2]);
+    if (k === 'enabled') { out.enabled = v === true; out.found.enabled = true; }
+    else if (k === 'require_proxy_protocol') { out.requireProxy = v === true; out.found.requireProxy = true; }
+    else if (k === 'trusted_proxies') { out.trustedProxies = Array.isArray(v) ? v.map(String) : []; out.found.trustedProxies = true; }
+    else if (k === 'log_connections') { out.logConnections = v === true; out.found.logConnections = true; }
+    else if (k === 'kick_message') { out.kickMessage = String(v == null ? '' : v); out.found.kickMessage = true; }
+  }
+  return out;
+}
+function haproxyCompatConfigFile() {
+  const dir = path.join(SERVER_DIR, 'config');
+  for (const n of ['haproxycompat-startup.toml', 'haproxycompat-common.toml', 'haproxycompat.toml']) {
+    const f = path.join(dir, n);
+    try { if (fs.statSync(f).isFile()) return f; } catch (e) {}
+  }
+  return path.join(dir, 'haproxycompat-startup.toml');
+}
+function haproxyCompatConfigState() {
+  const f = haproxyCompatConfigFile();
+  let txt = '';
+  try { txt = fs.readFileSync(f, 'utf8'); } catch (e) { return { exists: false, file: f, enabled: false, requireProxy: false, trustedProxies: [], logConnections: false, kickMessage: '', found: {} }; }
+  const p = parseHaproxyCompatConfigText(txt);
+  return Object.assign({ exists: true, file: f }, p);
+}
 function realIpLoopback(ip) {
   const s = String(ip || '').replace(/^::ffff:/i, '');
   return s === '::1' || s === '127.0.0.1' || /^127\./.test(s);
@@ -1685,16 +1737,36 @@ function realIpStatus() {
   const bungee = bungeeProxyProtocolState();
   const proxyState = kind === 'bungee' ? bungee : velocity;
   const proxyName = kind === 'bungee' ? 'BungeeCord/Waterfall' : 'Velocity';
+  const hcCfg = haproxyCompatConfigState();
+  const isNeo263 = kind === 'neoforge' && /^26\.3(?:$|[.\-])/.test(String(mc || ''));
   let installed = [];
   try {
     const re = /(haproxycompat|proxy[-_]protocol|fabric[-_]proxy|properproxyprotocol|ng[-_]haproxy)/i;
     installed = cachedMods().filter(m => re.test(String(m.modId || '')) || re.test(String(m.file || '')))
-      .map(m => ({ file: m.file, id: m.modId || '', name: m.name || '', version: m.version || '', compatLevel: m.compatLevel || '' }));
+      .map(m => {
+        const row = { file: m.file, id: m.modId || '', name: m.name || '', version: m.version || '', compatLevel: m.compatLevel || '' };
+        if (/haproxycompat/i.test(String(m.modId || '') + ' ' + String(m.file || ''))) {
+          let jar = null;
+          try { jar = ZL.haproxyCompatJarState(path.join(SERVER_DIR, 'mods', String(m.file || ''))); } catch (e) { jar = null; }
+          row.configTypes = jar && jar.configTypes || [];
+          row.patched = !!(jar && jar.patched);
+          row.neo263Broken = isNeo263 && !!(jar && jar.broken);
+          row.neo263Patched = isNeo263 && !!(jar && jar.patched);
+          row.jarError = jar && jar.error || '';
+        }
+        return row;
+      });
   } catch (e) {}
   const mode = REALIP_PAPER_KINDS.includes(kind) ? 'paper' : REALIP_MOD_KINDS.includes(kind) ? 'mod'
     : (kind === 'velocity' || kind === 'bungee') ? 'proxy' : 'unsupported';
   const recommended = mode === 'mod' && !mc ? null : realIpModFor(kind, mc);
-  const enabled = mode === 'paper' ? paper.enabled : mode === 'mod' ? installed.length > 0
+  const hcMods = installed.filter(x => /haproxycompat/i.test(String(x.id || '') + ' ' + String(x.file || '')));
+  const hcBad = hcMods.filter(x => x.neo263Broken);
+  let modEnabled;
+  if (!installed.length) modEnabled = false;
+  else if (hcMods.length) modEnabled = hcCfg.exists ? (hcCfg.enabled && !hcBad.length) : false;
+  else modEnabled = true;
+  const enabled = mode === 'paper' ? paper.enabled : mode === 'mod' ? modEnabled
     : mode === 'proxy' ? proxyState.enabled : false;
   const recent = recentPlayerIps(8);
   const loopOnly = recent.length > 0 && recent.every(x => x.loopback);
@@ -1704,7 +1776,13 @@ function realIpStatus() {
   const reasons = {
     paper: paper.exists ? (paper.enabled ? 'paper-global.yml 已开 proxies.proxy-protocol' : 'paper-global.yml 还没开 proxies.proxy-protocol')
       : '还没生成 config/paper-global.yml（先启动一次 Paper）',
-    mod: installed.length ? '已检测到真实 IP 模组：' + installed.map(x => x.name || x.file).join('、')
+    mod: installed.length ? (hcMods.length
+      ? (!hcCfg.exists ? '已装 HAProxyCompat，但还没生成 ' + path.basename(hcCfg.file) + '（先重启一次服务端让它写配置）'
+        : hcBad.length ? '当前 HAProxyCompat 是上游原版 jar：NeoForge 26.3 删掉了 ModConfig.Type.COMMON，启动会直接崩服；请换成面板自动修复版或 proxy-v2 的 patched jar'
+        : !hcCfg.enabled ? 'HAProxyCompat 配置里 enabled=false，PROXY 头不会被读取'
+        : 'HAProxyCompat 已启用' + (hcCfg.requireProxy ? ' · 仅接受带有效 PROXY 头的连接' : ' · 允许直连和代理混用')
+          + ' · 信任 ' + (hcCfg.trustedProxies.length ? hcCfg.trustedProxies.join('、') : '（空列表：谁发的 PROXY 头都不信）'))
+      : '已检测到真实 IP 模组：' + installed.map(x => x.name || x.file).join('、'))
       : (!mc ? '还没读到游戏版本：先在「模组」页指定版本，才能匹配真实 IP 模组'
         : (recommended ? '还没装真实 IP 模组，推荐 ' + recommended.name : '这个加载器没有已确认的真实 IP 模组')),
     proxy: proxyState.exists ? (proxyState.enabled ? proxyName + ' 已开 PROXY protocol' : proxyName + ' 还没开 PROXY protocol')
@@ -1717,13 +1795,21 @@ function realIpStatus() {
       : mode === 'proxy' ? '代理入站 Proxy Protocol' : '无原生支持',
     reason: reasons[mode], paper, velocity, bungee,
     mods: { installed, recommended },
+    haproxy: {
+      exists: hcCfg.exists, file: hcCfg.file, enabled: hcCfg.enabled, requireProxy: hcCfg.requireProxy,
+      trustedProxies: hcCfg.trustedProxies, logConnections: hcCfg.logConnections, kickMessage: hcCfg.kickMessage,
+      installed: hcMods.length > 0, patched: hcMods.length > 0 && !hcBad.length && hcMods.every(x => x.neo263Patched || !isNeo263),
+      needsPatch: isNeo263 && hcBad.length > 0
+    },
     preventProxy: String(readProps()['prevent-proxy-connections'] || '').toLowerCase() === 'true',
     recentIps: recent, likelyProxy: loopOnly && !enabled,
     snippet,
     candidates: REALIP_MODS.map(x => ({ id: x.id, name: x.name, version: x.version, games: x.games,
       loaders: x.loaders, license: x.license, auto: x.auto, url: x.url, note: x.note })),
     note: mode === 'paper' ? 'Paper 1.18.2+ 支持 PROXY protocol v2；开启后所有直连（不经过 frp/HAProxy）都会被拒绝。'
-      : mode === 'mod' ? '装 mod 后必须让 frp/HAProxy 发 PROXY 头；否则直连或没配头的连接会失败。'
+      : mode === 'mod' ? (hcMods.length && hcCfg.enabled && hcCfg.requireProxy
+          ? 'HAProxyCompat 的 require_proxy_protocol=true：所有连接都必须带有效 PROXY 头；frp 没发 v2 或本机直连会被直接踢掉。trusted_proxies 决定谁的 PROXY 头会被采信。'
+          : '装 mod 后必须让 frp/HAProxy 发 PROXY 头；否则直连或没配头的连接会失败。')
       : mode === 'proxy' ? '这是代理入站设置；后端仍要支持转发（Paper modern forwarding 或对应 mod）。'
       : '纯原版/Spigot/Bukkit 没有原生 PROXY；不要为了“真实 IP”硬改 server.properties。'
   };
@@ -2422,27 +2508,158 @@ function cleanCmds(list) {
 // 检测依据都是盘上实打实的东西（模组 jar 名 / world/bot.rg.json / datapacks 目录），检测不到就照实说没检测到 ——
 // 与其给一个空白页让用户以为面板坏了，不如告诉他这一页需要装什么。
 function capabilityInfo() {
-  const out = { login: 'none', loginHow: '', bots: 'none', botsHow: '' };
+  const out = { login: 'none', loginHow: '', loginKind: 'none', authConflict: false, bots: 'none', botsHow: '' };
   let jars = [];
   try { jars = fs.readdirSync(path.join(SERVER_DIR, 'mods')); } catch (e) {}
   const low = jars.map(j => j.toLowerCase());
   const dollJar = low.find(j => /siliconedolls|cobalt.*doll|dolls|player-?doll/.test(j)) || '';
-  const loginJar = low.find(j => /login|auth/.test(j)) || '';
+  const hyperJar = low.find(j => /hyper[-_]?login/.test(j)) || '';
+  const legacyJar = low.find(j => /login[-_]?pack/.test(j)) || low.find(j => /login|auth/.test(j) && !/hyper[-_]?login/.test(j)) || '';
   let dp = [];
   const dpHit = findInWorlds('datapacks');
   try { dp = dpHit ? fs.readdirSync(dpHit.path).map(f => f.toLowerCase()) : []; } catch (e) {}
-  const loginDp = dp.find(f => /login/.test(f)) || '';
+  const hyperDp = dp.find(f => /hyper[-_]?login/.test(f)) || '';
+  const legacyDp = dp.find(f => /login/.test(f) && !/hyper[-_]?login/.test(f)) || '';
   const rgHit = findInWorlds('bot.rg.json');
   let rg = !!rgHit;
   const wdName = rgHit ? worldLabel(rgHit.world) : worldLabel(worldDir());
   if (rg || dollJar) { out.bots = 'found'; out.botsHow = [rg && wdName + '/bot.rg.json 在', dollJar && '模组 ' + dollJar].filter(Boolean).join(' · '); }
   else out.botsHow = 'mods 里没有假人模组 jar，' + wdName + '/ 下也没有 bot.rg.json —— 这一页需要带 /player 指令的假人模组（本机用的是 SiliconeDolls）';
-  if (loginJar || loginDp) { out.login = 'found'; out.loginHow = [loginJar && '模组 ' + loginJar, loginDp && '数据包 ' + loginDp].filter(Boolean).join(' · '); }
-  else out.loginHow = 'mods 与 world/datapacks 里都没有带 login 字样的东西 —— 这一页走的是计分板 objectives「login」+ /trigger login，别的登录模组面板不会替你猜接口';
+  if (hyperJar || hyperDp) {
+    out.login = 'found'; out.loginKind = 'hyper';
+    out.loginHow = [hyperJar && '模组 ' + hyperJar, hyperDp && '数据包 ' + hyperDp].filter(Boolean).join(' · ')
+      + '（大写字母 + 数字 + 下划线，游戏内屏幕键盘登录）';
+    if (legacyJar || legacyDp) {
+      out.authConflict = true;
+      out.loginHow += '；⚠ 还同时检测到旧 login_pack（' + [legacyJar, legacyDp].filter(Boolean).join('、') + '），两套登录一起装会互相打架';
+    }
+  } else if (legacyJar || legacyDp) {
+    out.login = 'found'; out.loginKind = 'login_pack';
+    out.loginHow = [legacyJar && '模组 ' + legacyJar, legacyDp && '数据包 ' + legacyDp].filter(Boolean).join(' · ');
+  } else {
+    out.loginHow = 'mods 与 world/datapacks 里都没有带 login 字样的东西 —— 这一页走的是计分板 objectives「login」+ /trigger login，别的登录模组面板不会替你猜接口';
+  }
   return out;
 }
 let CAPS = { at: 0, val: null };
 function capabilityCached() { if (!CAPS.val || Date.now() - CAPS.at > 60000) CAPS = { at: Date.now(), val: capabilityInfo() }; return CAPS.val; }
+function authBackendInfo() {
+  if (!SERVER_DIR) return { kind: 'none', how: '', conflict: false };
+  const c = capabilityCached();
+  return { kind: c.loginKind || 'none', how: c.loginHow || '', conflict: !!c.authConflict };
+}
+
+// ---- Hyper Login（xhl）接入：真正的非纯数字游戏内密码 ----
+// 旧的 login_pack 用计分板整数，/trigger 只收整数，所以密码只能是 4-10 位数字；
+// Hyper Login 用服务端 dialog 屏幕键盘把大写字母/数字/下划线拼进命令存储 xhl 的字符串里。
+// 面板直接操作 world/data/minecraft/command_storage.dat 对应的 xhl 存储：键是玩家 UUID 的 4 个有符号 int 直接拼起来。
+function uuidInts(uuid) {
+  const h = String(uuid || '').replace(/-/g, '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(h)) return null;
+  return [0, 8, 16, 24].map(o => parseInt(h.slice(o, o + 8), 16) | 0);
+}
+function hyperKeyForName(name) {
+  const uuid = offlineUUID(String(name || ''));
+  const ints = uuidInts(uuid);
+  return { uuid, ints, key: ints ? ints.join('') : '' };
+}
+function hyperKeyForUuid(uuid) {
+  const ints = uuidInts(uuid);
+  return { ints, key: ints ? ints.join('') : '' };
+}
+function hyperPwError(pw) {
+  const s = String(pw == null ? '' : pw);
+  if (!s) return '请输入密码';
+  if (/[a-z]/.test(s)) return '游戏内登录键盘没有小写字母，请用大写字母 A-Z、数字 0-9 和下划线 _';
+  if (/[^A-Z0-9_]/.test(s)) return '只能用大写字母 A-Z、数字 0-9 和下划线 _（游戏内屏幕键盘只有这些键）';
+  if (s.length < 4 || s.length > 24) return '密码长度要 4-24 位（Hyper Login 屏幕键盘支持大写字母/数字/下划线，不再限制纯数字）';
+  return '';
+}
+function genHyperPw() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let tries = 0; tries < 100; tries++) {
+    let s = '';
+    for (let i = 0; i < 10; i++) s += alphabet[crypto.randomInt(0, alphabet.length)];
+    if (/[A-Z]/.test(s) && /[0-9]/.test(s)) return s;
+  }
+  return 'XHL' + crypto.randomBytes(5).toString('hex').toUpperCase().slice(0, 7);
+}
+function hyperPwCmd(name, pw) {
+  const k = hyperKeyForName(name);
+  if (!k.key) throw new Error('算不出玩家 UUID');
+  return 'data modify storage xhl line_' + k.key + ' set value {uuid0:' + k.ints[0] + ',uuid1:' + k.ints[1]
+    + ',uuid2:' + k.ints[2] + ',uuid3:' + k.ints[3] + ',psw_saved:"' + pw + '"}';
+}
+function parseHyperPwOut(raw) {
+  const s = String(raw == null ? '' : raw);
+  if (/Found no elements|No such|No data|does not exist|Unknown|not found|could not/i.test(s)) return { exists: false, pw: '' };
+  const m = s.match(/has the following contents:\s*"((?:[^"\\]|\\.)*)"/) || s.match(/"((?:[^"\\]|\\.)*)"/);
+  if (!m) return { exists: false, pw: '' };
+  const pw = m[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"');
+  return { exists: pw.length > 0, pw };
+}
+function hyperReadPassword(name) {
+  if (!rconConfigured()) throw new Error('这个面板指向的服务端没开 RCON：server.properties 里要 enable-rcon=true 且 rcon.password 非空，改完重启服务端');
+  const k = hyperKeyForName(name);
+  return rcon.cmd('data get storage xhl line_' + k.key + '.psw_saved').then(raw => {
+    const r = parseHyperPwOut(raw);
+    return { exists: r.exists, pw: r.pw, raw: String(raw || ''), key: k.key };
+  });
+}
+function hyperStorageFiles() {
+  const wd = worldDir();
+  if (!wd) return [];
+  return [path.join(wd, 'data', 'minecraft', 'command_storage.dat'), path.join(wd, 'data', 'xhl', 'command_storage.dat')];
+}
+function hyperKnownNames() {
+  const map = new Map();
+  const add = (name, uuid) => {
+    const n = String(name || '').trim();
+    if (!n) return;
+    const k1 = uuid ? hyperKeyForUuid(uuid).key : '';
+    const k2 = hyperKeyForName(n).key;
+    if (k1) map.set(k1, n);
+    if (k2) map.set(k2, n);
+  };
+  try { for (const o of json(path.join(SERVER_DIR, 'ops.json'), [])) if (o && o.name) add(o.name, o.uuid); } catch (e) {}
+  try { for (const u of json(path.join(SERVER_DIR, 'usercache.json'), [])) if (u && u.name) add(u.name, u.uuid); } catch (e) {}
+  try { for (const w of json(path.join(SERVER_DIR, 'whitelist.json'), [])) if (w && w.name) add(w.name, w.uuid); } catch (e) {}
+  return map;
+}
+function hyperPasswordHolders() {
+  const keyToName = hyperKnownNames();
+  const found = new Map();
+  for (const f of hyperStorageFiles()) {
+    let nbt;
+    try { nbt = readNBT(f); } catch (e) { continue; }
+    const xhl = nbt && nbt.root && nbt.root.data && nbt.root.data.contents && nbt.root.data.contents.xhl;
+    if (!xhl || typeof xhl !== 'object') continue;
+    for (const k of Object.keys(xhl)) {
+      if (!/^line_/.test(k)) continue;
+      const e = xhl[k];
+      if (!e || typeof e !== 'object') continue;
+      if (typeof e.psw_saved !== 'string' || !e.psw_saved) continue;
+      const key = k.slice(5);
+      found.set(key, { key, pw: e.psw_saved, name: keyToName.get(key) || '' });
+    }
+  }
+  return [...found.values()]
+    .map(x => ({ name: x.name || ('未知玩家(' + x.key.slice(0, 12) + '…)'), known: !!x.name, key: x.key, pw: x.pw }))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN'));
+}
+function hyperResetCommands(name) {
+  const k = hyperKeyForName(name);
+  return [
+    'data remove storage xhl line_' + k.key,
+    'tag ' + name + ' remove xhl_signed_in',
+    'tag ' + name + ' remove xhl_logged_in',
+    'tag ' + name + ' remove xhl_logging',
+    'tag ' + name + ' remove xhl_signing',
+    'tag ' + name + ' remove xhl_suspended',
+    'tag ' + name + ' remove xhl_in_suspended',
+    'scoreboard players reset ' + name + ' xhl_fails'
+  ];
+}
 
 // ---- 拉起外部程序（跨平台，而且绝不让面板陪着一起死）----
 // 这一处以前是 cp.exec('... cmd.exe ...') 且不带回调：cmd.exe 在 Linux/macOS 上不存在，
@@ -5259,6 +5476,7 @@ function clearModCaches() {
   try { SHA_CACHE.clear(); } catch (e) {}
   try { jarCache = null; } catch (e) {}
   try { PACK_IDX = { at: 0, key: '', data: null }; } catch (e) {}
+  try { CAPS = { at: 0, val: null }; } catch (e) {}
 }
 function backupModFile(sub, file, baseDir) {
   const safe = safeFileName(file);
@@ -5285,9 +5503,14 @@ function recordProvenance(entry) {
     const f = json(PROV_F, { jars: {} });
     const jars = f.jars && typeof f.jars === 'object' ? f.jars : {};
     for (const r of (entry.replaced || [])) delete jars[r.file];
-    jars[entry.file] = { project: String(entry.market.projectId), version: String(entry.version || ''),
-      officialSha1: String(entry.sha1), tier: 'official', note: '面板从 ' + (entry.market.source || '外部源') + ' 安装（' +
-        (entry.market.versionName || entry.version || '') + '）' };
+    const pv = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
+    jars[entry.file] = pv && pv.patched
+      ? { project: String(entry.market.projectId), version: String(entry.version || ''),
+        officialSha1: String(pv.officialSha1 || entry.sha1), localSha1: String(entry.sha1),
+        tier: 'patched', note: String(pv.note || '面板安装时自动做的最小兼容修复（其余字节与官方一致）。') }
+      : { project: String(entry.market.projectId), version: String(entry.version || ''),
+        officialSha1: String(entry.sha1), tier: 'official', note: '面板从 ' + (entry.market.source || '外部源') + ' 安装（' +
+          (entry.market.versionName || entry.version || '') + '）' };
     f.jars = jars;
     writeJsonSafe(PROV_F, f);
   } catch (e) {}
@@ -5563,7 +5786,7 @@ function installStaged(st, opts) {
   try { fs.renameSync(tmp, dest); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) {} throw new Error('写入失败：' + (e.message || e)); }
   const entry = { file: destName, dir: dirName, target, id: st.meta.id, name: st.meta.name, version: st.meta.version,
     sha1: st.sha1, size: st.size, source: st.source || '上传', replaced, at: Date.now(), market: st.market || null,
-    serverDir: SERVER_DIR };
+    provenance: st.provenance || null, serverDir: SERVER_DIR };
   logModInstall(entry);
   recordProvenance(entry);
   audit('panel', '安装' + (target === 'plugins' ? '插件' : target === 'datapacks' ? '数据包' : '模组') + ' ' + destName
@@ -7167,6 +7390,7 @@ function securityChecks() {
   const add = (level, title, detail, fix, patch, needRestart, extra) =>
     out.push(Object.assign({ level, title, detail, fix: fix || '', patch: patch || null, needRestart: !!needRestart }, extra || {}));
   const ops = json(path.join(SERVER_DIR, 'ops.json'), []).map(o => o.name);
+  const authK = authBackendInfo();
   const reposSn = snapshotRepos();
   const overSn = snapReposOver(reposSn, 6);
   const snTotal = reposSn.reduce((n, r) => n + ((r && r.refs) || []).length, 0);
@@ -7176,7 +7400,10 @@ function securityChecks() {
       // 不给一键 patch：白名单开了但名单是空的会把包括你在内的所有人关在外面，必须手动先加名字
       '先去「封禁与名单」页把自己加进白名单，再去「设置」页把 white-list 改成 true', null, true);
   if (p['function-permission-level'] !== '4')
-    add('high', 'function-permission-level 不是 4', '登录密码靠数据包动态 deop/op；低于 4 时玩家可以自己调用 login:op 提权，密码形同虚设。',
+    add('high', 'function-permission-level 不是 4',
+      authK.kind === 'hyper'
+        ? '数据包函数仍按这个等级决定谁能 /function；低于 4 时普通玩家可能直接调用数据包内部函数。'
+        : '登录密码靠数据包动态 deop/op；低于 4 时玩家可以自己调用 login:op 提权，密码形同虚设。',
       '设为 4', { 'function-permission-level': '4' }, true);
   if ((p['rcon.password'] || '').length < 12)
     add('high', 'RCON 密码太短（' + (p['rcon.password'] || '').length + ' 位）', 'RCON 能执行包括 op/give/stop 在内的一切指令。',
@@ -7279,8 +7506,23 @@ function securityChecks() {
   if (ints.disabled.length)
     add('info', 'server\\mods_disabled 里停着 ' + ints.disabled.length + ' 个 jar',
       ints.disabled.map(d => d.file).join('、') + '。这些不加载，换服/重装时容易忘掉它们存在；要恢复就移回 mods\\ 并重启。', '', null, false);
-  // ---- 数据包：登录锁定护栏是 world 里的 file 包，回档会把它一起带走，所以必须机器可见 ----
-  if (DPACK.guard === null)
+  // ---- 数据包：登录锁定护栏是 login_pack 的配套；切到 Hyper Login 后不再强制要求它 ----
+  if (authK.kind === 'hyper') {
+    if (authK.conflict)
+      add('high', 'Hyper Login 和旧 login_pack 同时启用，两套登录会互相打架',
+        authK.how + '。请把旧 login_pack 模组/数据包和 mcpanel_auth_guard 移出 mods / world\\datapacks，只留 Hyper Login。',
+        '停服后把 login_pack .jar 移到 mods_disabled、把 mcpanel_auth_guard 移出 datapacks，再启动', null, false);
+    if (DPACK.guard)
+      add('mid', '旧的登录护栏 mcpanel_auth_guard 还在启用',
+        '它按 login_pack 的 login_unverified 标签工作，和 Hyper Login（xhl_* 标签）不是一套；留着只会多一层无用的每 tick 检查。',
+        '停服后把 world\\datapacks\\mcpanel_auth_guard 移走，重启或 /reload', null, false);
+    else if (DPACK.guard === null)
+      add('info', '数据包状态还没查到' + (DPACK.error ? '（RCON 失败：' + DPACK.error.slice(0, 60) + '）' : ''),
+        '面板启动时会查一次，也可以在「世界」页点「重新查」。查不到就不判它有没有坏。', '', null, false);
+    else
+      add('info', '数据包 ' + DPACK.enabled.length + ' 个启用（登录由 Hyper Login 接管，不再要求 mcpanel_auth_guard）',
+        DPACK.enabled.join('、') + (DPACK.available.length ? '；另有未启用 ' + DPACK.available.join('、') : ''), '', null, false);
+  } else if (DPACK.guard === null)
     add('info', '数据包状态还没查到' + (DPACK.error ? '（RCON 失败：' + DPACK.error.slice(0, 60) + '）' : ''),
       '面板启动时会查一次，也可以在「世界」页点「重新查」。查不到就不判它有没有坏。', '', null, false);
   else if (!DPACK.guard)
@@ -7378,7 +7620,22 @@ function securityChecks() {
     add('info', '游戏端口监听所有网卡（' + (p['server-port'] || 25565) + '）',
       '这是内网穿透要的正常状态；同局域网的人可以直接连你内网 IP 进服，不用走穿透地址。', '', null, false);
   const reg = scoreboardRegisteredNames();
-  if (!reg.at) {
+  if (authK.kind === 'hyper') {
+    let hHolders = [];
+    try { hHolders = hyperPasswordHolders(); } catch (e) {}
+    const hNames = new Set(hHolders.filter(h => h.known).map(h => String(h.name).toLowerCase()));
+    const naked = ops.filter(o => !hNames.has(String(o).toLowerCase()));
+    if (naked.length)
+      add('high', '管理员号还没设 Hyper Login 密码：' + naked.join('、'),
+        '离线模式下名字就是身份。现在任何人只要把客户端名字改成 ' + naked[0] + ' 进服，在首次注册界面抢先设一个密码就拿到了 op。'
+        + '去「登录密码」页给每个管理员号设一个只有你知道的 4-24 位大写字母/数字/下划线密码，或者立刻生成随机密码。',
+        '立刻生成随机密码（只显示一次）', null, false, { opnames: naked });
+    else add('mid', 'Hyper Login 已注册密码 ' + hHolders.length + ' 人，管理员号都有密码',
+      '继续保持：只给自己这一个名字设密码，别人别 op。', '', null, false);
+    add('info', '登录由 Hyper Login 接管（支持字母+数字+下划线，密码明文存在存档命令存储里）',
+      'Hyper Login 把密码存在 world\\data\\minecraft\\command_storage.dat 的 xhl 存储里，有存档/面板权限的人都能读到；'
+      + '它不再要求 login_pack 的 mcpanel_auth_guard。离线服仍建议少给 op、只留一个管理员名。', '', null, false);
+  } else if (!reg.at) {
     // 一次都没查成功过（比如面板启动时服务器还没起来）：这必须当高危说出来，
     // 而不是"没数据就不显示这一项"—— 那等于把最重要的警告静默吞掉。
     add('high', '还没法确认谁注册了登录密码',
@@ -7395,9 +7652,11 @@ function securityChecks() {
         '立刻生成随机密码（只显示一次）', null, false, { opnames: naked });
     else add('mid', '已注册密码 ' + reg.count + ' 人，管理员号都有密码', '继续保持：只给自己这一个名字设密码，别人别 op。', '', null, false);
   }
-  add('info', '登录密码是明文计分板（已注册 ' + (reg.at ? reg.count + ' 人' : '还没查过') + '）'
-      + (reg.at && Date.now() - reg.at > 90000 ? ' · 这份判定是 ' + Math.round((Date.now() - reg.at) / 1000) + ' 秒前的' : ''),
-      'login_pack 把密码存在 scoreboard 里，任何 op 一条指令就能读走全部。所以少给 op、只留一个管理员名，比什么策略都管用。', '', null, false);
+  if (authK.kind !== 'hyper') {
+    add('info', '登录密码是明文计分板（已注册 ' + (reg.at ? reg.count + ' 人' : '还没查过') + '）'
+        + (reg.at && Date.now() - reg.at > 90000 ? ' · 这份判定是 ' + Math.round((Date.now() - reg.at) / 1000) + ' 秒前的' : ''),
+        'login_pack 把密码存在 scoreboard 里，任何 op 一条指令就能读走全部。所以少给 op、只留一个管理员名，比什么策略都管用。', '', null, false);
+  }
   add('info', '面板只监听 127.0.0.1、需要一次性令牌、并校验 Origin',
       '响应带 CSP / frame-ancestors / nosniff；带 Origin 又不是本页的一律 403；令牌 60 秒内连错 30 次就拒绝服务 60 秒；'
       + 'RCON 密码不会出现在配置编辑器里；任何未捕获异常都不会让面板退出。', '', null, false);
@@ -9317,18 +9576,22 @@ WantedBy=multi-user.target
       const b = await readBody(req);
       const n = safeName(b.name);
       if (!n) return send(400, { error: '玩家名字不合法' });
+      const authK = authBackendInfo();
+      const loginLockTag = authK.kind === 'hyper' ? 'xhl_suspended' : 'login_unverified';
       const A = {
         heal: ['effect give ' + n + ' minecraft:regeneration 6 4 true', '回血：6 秒 IV 级再生（约 20 点）'],
         feed: ['effect give ' + n + ' minecraft:saturation 6 4 true', '喂食：6 秒 IV 级饱和（直接满饱食度）'],
         clear: ['effect clear ' + n, '清掉这个玩家身上所有状态效果'],
-        unlock: ['tag ' + n + ' remove login_unverified', '解开 login_pack 的悬空锁定（它只是不再被每 tick 扔回高空，位置不会自己变）'],
+        unlock: ['tag ' + n + ' remove ' + loginLockTag, authK.kind === 'hyper'
+          ? '解除 Hyper Login 的输错锁定（若还卡在提示界面，让他退出重进一次）'
+          : '解开 login_pack 的悬空锁定（它只是不再被每 tick 扔回高空，位置不会自己变）'],
       };
       const act = String(b.action || '');
       if (act === 'spawn' || act === 'rescue') {
         const w = worldSpawn();
         if (!w) return send(400, { error: '读不到世界出生点（level.dat 里没有 Data.spawn？）' });
         // 维度必须带 minecraft: 前缀（worldSpawn 返回的是去掉前缀的），否则服务端判 Unknown dimension
-        const cmds = ['tag ' + n + ' remove login_unverified',
+        const cmds = ['tag ' + n + ' remove ' + loginLockTag,
           'execute in minecraft:' + w.dim + ' run tp ' + n + ' ' + w.x + ' ' + w.y + ' ' + w.z];
         if (act === 'rescue') cmds.unshift('effect give ' + n + ' minecraft:regeneration 6 4 true');
         audit('panel', '[assist] ' + act + ' ' + n);        // 先记账再执行：RCON 挂了也要留下"试过"的痕迹
@@ -9490,6 +9753,15 @@ WantedBy=multi-user.target
       for (const c of cache) { const uu = String(c.uuid).toLowerCase();
         if (!inSave.includes(uu)) rows.push({ uuid: uu, name: c.name, isOp: ops.some(o => String(o.uuid).toLowerCase() === uu) }); }
       const reg = scoreboardRegisteredNames();
+      const authK = authBackendInfo();
+      if (authK.kind === 'hyper') {
+        const hs = hyperPasswordHolders();
+        const opNames = new Set(ops.map(o => String(o && o.name || '').toLowerCase()).filter(Boolean));
+        return send(200, { rows, unnamed: rows.filter(r => !r.name).length,
+          registeredNote: 'Hyper Login 的密码在命令存储 xhl 里，不在 login_password 计分板里；这份清单从落盘的 command_storage.dat 读，可能有几分钟延迟。',
+          holders: hs.map(h => ({ name: h.name, world: '' })),
+          adminsWithPw: hs.filter(h => h.known && opNames.has(String(h.name).toLowerCase())).map(h => String(h.name).toLowerCase()) });
+      }
       return send(200, { rows, unnamed: rows.filter(r => !r.name).length,
         registeredNote: '`scoreboard players list` 在 26.3 是坏的（有条目也回 no scores to show），这份清单改从落盘的 scoreboard.dat 读，可能有几分钟延迟。',
         // 这里只给名字，不给 score：scoreboard 的分数就是登录密码本身，
@@ -9871,6 +10143,80 @@ WantedBy=multi-user.target
       const b = await readBody(req);
       const a = b.action, n = safeName(b.name);
       if (a !== 'check' && !n) return send(400, { error: '名字不合法（只能字母数字下划线 2-16 位）' });
+      const auth = authBackendInfo();
+      if (auth.kind === 'hyper') {
+        const rc = { backend: 'hyper', keyboard: '大写字母 A-Z、数字 0-9、下划线 _（4-24 位，游戏内屏幕键盘没有小写字母）' };
+        if (a === 'check') {
+          audit('panel', '查已注册密码（Hyper Login）');
+          let holders = [];
+          try { holders = hyperPasswordHolders(); } catch (e) {}
+          const shown = holders.map(h => ({ name: h.name, pw: b.reveal ? h.pw : maskPw(h.pw), masked: !b.reveal, known: h.known }));
+          let adminRows = null;
+          if (rconConfigured()) {
+            try {
+              adminRows = [];
+              for (const o of json(path.join(SERVER_DIR, 'ops.json'), [])) {
+                const nm = safeName(o && o.name); if (!nm) continue;
+                const st = await hyperReadPassword(nm);
+                adminRows.push({ name: nm, hasPw: st.exists });
+              }
+            } catch (e) { adminRows = null; }
+          }
+          const out = 'Hyper Login 存储里已注册的名字（来自 command_storage.dat，未保存的改动可能延迟）：\n'
+            + (shown.length ? shown.map(h => '  ' + h.name + ' = ' + h.pw).join('\n') : '  （一个都没有）')
+            + '\n\n管理员号实时核对：\n' + (adminRows
+              ? (adminRows.length ? adminRows.map(o => '  ' + o.name + ' -> ' + (o.hasPw ? '已设密码' : '没设密码 = 裸奔')).join('\n') : '  （ops.json 里没有管理员）')
+              : '  （这次没查到：RCON 不可达或服务端没开；这不是"都没设密码"，去确认服务端/RCON 后再查）');
+          return send(200, Object.assign({ out, holders: shown,
+            adminsWithPw: adminRows ? adminRows.filter(x => x.hasPw).map(x => x.name.toLowerCase()) : null,
+            note: 'Hyper Login 把密码以明文存在存档命令存储 xhl 里；面板查 RCON 做管理员实时核对。'
+              + (b.reveal ? '（已明文显示，注意别截图外传）' : '密码默认打码，要看清点「明文显示」。') }, rc));
+        }
+        if (!rconConfigured()) return send(400, { error: '这个操作需要 RCON：server.properties 里要 enable-rcon=true 且 rcon.password 非空，改完重启服务端' });
+        if (a === 'get') {
+          let r;
+          try { r = await hyperReadPassword(n); }
+          catch (e) { if (e.rconDown) return send(400, { error: 'RCON 不可用：' + e.message }); throw e; }
+          audit('panel', (b.reveal ? '明文查看' : '查看') + '某人密码 ' + n + '（Hyper Login）');
+          if (!r.exists) return send(200, Object.assign({ out: '没有密码（尚未在 Hyper Login 注册）',
+            note: 'Hyper Login 的命令存储 xhl 里没有 ' + n + ' 的 psw_saved。' }, rc));
+          const shown = b.reveal ? r.pw : maskPw(r.pw);
+          return send(200, Object.assign({ out: 'Storage minecraft:xhl line_' + r.key + '.psw_saved = "' + shown + '"',
+            note: b.reveal ? '已明文显示，注意别截图外传。' : '密码默认打码，要看清就勾「明文显示」。' }, rc));
+        }
+        if (a === 'set' || a === 'gen') {
+          let pw = a === 'gen' ? genHyperPw() : String(b.pw || '').trim();
+          if (!pw) pw = genHyperPw();
+          const err = hyperPwError(pw);
+          if (err) return send(400, { error: err });
+          let out = '', chk = null;
+          try {
+            out = String(await rcon.cmd(hyperPwCmd(n, pw)) || '').trim();
+            chk = await hyperReadPassword(n);
+          } catch (e) { if (e.rconDown) return send(400, { error: 'RCON 不可用：' + e.message }); throw e; }
+          if (!chk || !chk.exists || chk.pw !== pw)
+            return send(400, { error: '服务端没有接受这条 Hyper Login 密码指令：' + (out || '写入后读不到密码').slice(0, 160), out });
+          audit('panel', (a === 'gen' ? '为 ' + n + ' 生成随机登录密码' : '设置密码 ' + n) + '（Hyper Login）');
+          return send(200, Object.assign({ out, pw, name: n,
+            note: (a === 'gen' ? n + ' 的密码现在是 ' : '已把 ' + n + ' 的密码设为 ') + pw + '（只显示这一次）。'
+              + '进服后在登录屏幕键盘输入：大写字母 A-Z、数字 0-9、下划线 _ 可用（没有小写字母）。'
+              + '如果对方正在线，让他退出重进一次最稳。' }, rc));
+        }
+        if (a === 'reset') {
+          let outs = [], chk = null;
+          try {
+            outs = await rcon.run(hyperResetCommands(n));
+            chk = await hyperReadPassword(n);
+          } catch (e) { if (e.rconDown) return send(400, { error: 'RCON 不可用：' + e.message }); throw e; }
+          if (chk && chk.exists)
+            return send(400, { error: '服务端没有接受 Hyper Login 重置指令：密码记录还在', backend: 'hyper' });
+          audit('panel', '吊销密码并强制重注册 ' + n + '（Hyper Login）');
+          return send(200, Object.assign({ out: outs.map(x => String(x || '').trim()).filter(Boolean).join(' / ').slice(0, 300) || '已移除',
+            name: n, note: '已移除 ' + n + ' 的 Hyper Login 密码和登录标签：下次进服会进入注册屏幕键盘。'
+              + '若他之前输错 5 次被锁（xhl_suspended），需要退出重进/重启服务端，或在线时再点一次重置。' }, rc));
+        }
+        return send(400, { error: '未知动作' });
+      }
       if (a === 'check') {
         audit('panel', '查已注册密码');
         await refreshRegistered();
@@ -10378,23 +10724,57 @@ WantedBy=multi-user.target
       if (!entry.loaders.includes(KIND.kind)) return send(400, { error: entry.name + ' 不支持当前服务端类型（' + KIND.label + '）。' });
       if (!entry.auto) return send(200, { ok: false, manual: true, plugin: entry,
         note: entry.name + ' 的许可证不是开源许可，面板只给项目页，请手动下载后放到 mods/：' + entry.url });
-      if (b.confirm !== true) return send(200, { dryRun: true, plugin: entry,
-        note: '会从 Modrinth 取回 ' + entry.name + '（匹配 ' + (serverRuntime().mc || '当前版本') + '），装进 mods/；装完要重启服务端。' });
       const rt = serverRuntime();
+      const needNeoPatch = entry.id === 'haproxycompat' && rt.kind === 'neoforge' && /^26\.3(?:$|[.\-])/.test(String(rt.mc || ''));
+      const haveNow = (realIpStatus().mods.installed || []).filter(x => String(x.id || '') === entry.id || (entry.id === 'haproxycompat' && /haproxycompat/i.test(String(x.file || ''))));
+      if (haveNow.length && !haveNow.some(x => x.neo263Broken)) return send(200, { ok: false, already: true, plugin: entry,
+        note: entry.name + ' 已经装好了（' + haveNow.map(x => x.file).join('、') + '），不重复安装；要换版本先停服并删旧 jar 再装。' });
+      if (b.confirm !== true) return send(200, { dryRun: true, plugin: entry,
+        note: '会从 Modrinth 取回 ' + entry.name + '（匹配 ' + (rt.mc || '当前版本') + '），装进 mods/；'
+          + (needNeoPatch ? 'NeoForge 26.3 会先自动把上游 1.1.0 的 COMMON 配置类型改成 STARTUP 再安装；' : '')
+          + '装完要重启服务端。' });
       let staged = [];
       try {
         const out = await stageMarketProject('modrinth', entry.projectId, { kind: 'mod', runtime: rt });
         if (!out.ok) return send(200, { ok: false, error: out.error || '取不到这个模组', plugin: entry });
         staged = (out.staged || []).map(s => readStage(s.id)).filter(Boolean);
         if (!staged.length) return send(200, { ok: false, error: (out.errors || []).join('；') || '取回后没有可安装的 jar', plugin: entry });
+        let patched = false;
+        if (needNeoPatch) {
+          for (const st of staged) {
+            if (!/haproxycompat/i.test(String(st.file || '') + ' ' + String(st.name || ''))) continue;
+            if (ZL.haproxyCompatJarState(st.path).patched) { patched = true; continue; }
+            const officialSha1 = String(st.sha1 || '');
+            const outFile = st.path + '.patched';
+            try {
+              ZL.patchHAProxyCompatNeoForge263(st.path, outFile);
+              fs.copyFileSync(outFile, st.path);
+              try { fs.unlinkSync(outFile); } catch (e2) {}
+            } catch (e) {
+              try { fs.unlinkSync(outFile); } catch (e2) {}
+              for (const s of staged) { try { fs.unlinkSync(s.path); } catch (e2) {} try { fs.unlinkSync(path.join(MOD_STAGING, s.id + '.json')); } catch (e2) {} }
+              return send(200, { ok: false, error: '下载到的 jar 不是预期的 HAProxyCompat 1.1.0（自动修复失败：' + (e.message || e) + '），没有安装', plugin: entry });
+            }
+            st.sha1 = crypto.createHash('sha1').update(fs.readFileSync(st.path)).digest('hex');
+            st.size = fs.statSync(st.path).size;
+            st.name = safeFileName(String(st.name || 'haproxycompat-1.1.0.jar').replace(/\.jar$/i, '') + '-neoforge263-patched.jar', '.jar');
+            st.provenance = { patched: true, officialSha1,
+              note: 'HAProxyCompat 1.1.0 在 NeoForge 26.3 的兼容修复：仅把 NeoForge 类常量池中的 ModConfig.Type.COMMON 改为 STARTUP，其余条目原样重打包（面板安装时自动完成）。' };
+            st.source = String(st.source || 'Modrinth') + ' · 26.3 自动修复版';
+            const rec = Object.assign({}, st); delete rec.path;
+            writeJsonSafe(path.join(MOD_STAGING, st.id + '.json'), rec);
+            patched = true;
+          }
+        }
         const ins = installStagedBatch(staged, false, { runtime: rt });
         if (!ins.ok) {
           for (const st of staged) { try { fs.unlinkSync(st.path); } catch (e2) {} try { fs.unlinkSync(path.join(MOD_STAGING, st.id + '.json')); } catch (e2) {} }
           return send(200, { ok: false, error: ins.error || ins.note || '安装前检查没通过', blocked: ins.blocked || [], plugin: entry });
         }
         clearModCaches();
-        return send(200, { ok: true, plugin: entry, installed: ins.installed || [], restart: true,
-          note: '已装好 ' + entry.name + ' 到 mods/；重启服务端后，frp 发来的 PROXY 头才会被读取。' });
+        return send(200, { ok: true, plugin: entry, installed: ins.installed || [], patched, restart: true,
+          note: '已装好 ' + entry.name + ' 到 mods/' + (patched ? '（NeoForge 26.3 已自动修复 COMMON→STARTUP）' : '')
+            + '；重启服务端后，frp 发来的 PROXY 头才会被读取。' });
       } catch (e) {
         for (const st of staged) { try { fs.unlinkSync(st.path); } catch (e2) {} try { fs.unlinkSync(path.join(MOD_STAGING, st.id + '.json')); } catch (e2) {} }
         return send(200, { ok: false, error: '安装失败：' + (e.message || e), plugin: entry });

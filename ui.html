@@ -1450,17 +1450,17 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
    <div class="ptitle"><h2>登录密码</h2><p>登录密码是这套离线服的身份根基：谁能注册、谁的密码弱、忘了怎么办</p></div><div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> 登录密码管理</h2>
   <p class="hint" id="pwcaps" style="display:none"></p>
   <div class="row"><input id="pwn" placeholder="玩家名" style="width:150px">
-  <input id="pwp" placeholder="数字密码（留空=随机6位）" style="width:200px">
+  <input id="pwp" placeholder="数字密码（留空=随机6位）" style="width:220px">
   <button class="b" onclick="pwAct('check')">查已注册名单</button>
   <button class="b" onclick="pwAct('get')">查某人当前密码</button>
   <button class="b go" onclick="pwAct('set')">设置/修改密码</button>
   <button class="b dg" onclick="pwAct('reset')">强制重新注册</button>
   <button class="b go" onclick="pwAct('gen')">生成随机密码</button>
   <label class="hint" style="margin:0"><input type="checkbox" id="pwreveal" style="vertical-align:-2px"> 明文显示密码</label></div>
-  <p class="hint">密码只能是 4-10 位纯数字。<b>设置/查密码/生成随机</b>对离线玩家也有效；<b>强制重新注册</b>要求对方当前在线。
+  <p class="hint" id="pwrule">密码只能是 4-10 位纯数字。<b>设置/查密码/生成随机</b>对离线玩家也有效；<b>强制重新注册</b>要求对方当前在线。
   「生成随机密码」会把密码显示出来<b>一次</b>，面板不留副本 —— 当场抄下来。</p>
-  <p class="hint">「查名单/查密码」默认把密码打码：计分板里存的那个数<b>就是玩家登录密码本身</b>，这一屏很容易被截图或投屏出去。要看真的密码就勾上「明文显示」，这条操作会单独记进审计日志。</p>
-  <p class="hint">玩家自己的操作：注册和登录是同一条 —— 游戏聊天框输 <code>/trigger login set 数字密码</code>；改密码 <code>/trigger change_password set 新数字</code>。</p>
+  <p class="hint" id="pwcheckhint">「查名单/查密码」默认把密码打码：计分板里存的那个数<b>就是玩家登录密码本身</b>，这一屏很容易被截图或投屏出去。要看真的密码就勾上「明文显示」，这条操作会单独记进审计日志。</p>
+  <p class="hint" id="pwselfhelp">玩家自己的操作：注册和登录是同一条 —— 游戏聊天框输 <code>/trigger login set 数字密码</code>；改密码 <code>/trigger change_password set 新数字</code>。</p>
   <pre id="pwout" style="display:none"></pre></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-info"></use></svg> 为什么必须有密码</h2>
   <p class="hint">服务器 <code>online-mode=false</code>，任何人都能把客户端名字改成 <code>Steve</code> 或 <code>Alex</code> 连进来。名字一旦对上 ops.json 里的记录，就直接拿到最高权限。密码是唯一拦截点，而 <code>function-permission-level=4</code> 保证这个机制不能被 <code>/function login:op</code> 绕过。</p></div></section>
@@ -2976,22 +2976,40 @@ async function loadBans(){try{const r=await api('/api/bans'),s=await api('/api/s
 // 这一页只对"计分板 objectives login + /trigger login"这套登录保护有效。别的服务器有没有登录模组，
 // 是能在盘上查的（模组 jar 名 / datapacks 目录），查到了就报依据，查不到就把话说在前头 ——
 // 给一个静默失败的按钮列表比直接说"这页对你没用"坏得多。
+let PWCAP=null;
 async function loadPwCap(){const el=$('pwcaps');if(!el)return;
- try{const s=await api('/api/status');const c=(s&&s.caps)||{};
+ try{const s=await api('/api/status');const c=(s&&s.caps)||{};PWCAP=c;
+  const kind=c.loginKind||(c.login==='found'?'login_pack':'none');
   el.style.display='';
-  if(c.login==='found')el.innerHTML='已检测到这台服务器的登录保护（'+esc(c.loginHow)+'）。'
-    +'<b>这一页只操作这一套（计分板 objectives「login」+ /trigger login）</b>，换别的登录模组这里不适用。';
-  else el.innerHTML='<b style="color:var(--warn)">没在这台服务器上检测到登录保护。</b>'+esc(c.loginHow||'')
+  if(kind==='hyper'){
+   el.innerHTML='已检测到 <b>Hyper Login</b>（'+esc(c.loginHow||'')+'）。'
+    +'<b>支持大写字母 A-Z、数字 0-9 和下划线 _（4-24 位）</b>，不再限制纯数字；游戏内用屏幕键盘输入，<b>没有小写字母和普通符号</b>。'
+    +(c.authConflict?'<br><b style="color:var(--err)">警告：还检测到旧 login_pack 同时存在，两套登录会打架，请把旧 login_pack 和 mcpanel_auth_guard 移走。</b>':'');
+   const p=$('pwp');if(p){p.placeholder='大写字母/数字/_（留空=随机10位）';p.maxLength=24;}
+   const r=$('pwrule');if(r)r.innerHTML='Hyper Login 密码支持 <b>4-24 位大写字母、数字、下划线 _</b>（例如 <code>MC2026_SERVER</code>），也可以继续用纯数字。'
+    +'<b>设置/查密码/生成随机</b>对离线玩家也有效；<b>强制重新注册</b>会清掉密码和登录标签，对方下次进服重新设。'
+    +'「生成随机密码」只显示<b>一次</b>，面板不留副本 —— 当场抄下来。';
+   const h=$('pwselfhelp');if(h)h.innerHTML='玩家自己的操作：进服后会在屏幕上弹出登录/注册键盘，用鼠标点屏幕上的大写字母、数字、<code>_</code> 输入密码，再点回车确认。'
+    +'连续输错 5 次会被锁定，需要重启服务端或管理员在面板里重置密码/解除锁定。';
+  }else if(c.login==='found'){
+   PWCAP.loginKind='login_pack';
+   el.innerHTML='已检测到这台服务器的登录保护（'+esc(c.loginHow)+'）。'
+    +'<b>这一页操作的是计分板 objectives「login」+ /trigger login（4-10 位纯数字）</b>。';
+   const p=$('pwp');if(p){p.placeholder='数字密码（留空=随机6位）';p.maxLength=10;}
+  }else{
+   el.innerHTML='<b style="color:var(--warn)">没在这台服务器上检测到登录保护。</b>'+esc(c.loginHow||'')
     +' 下面的按钮都走 /scoreboard 与 /trigger，没有对应数据包/模组时服务端不会认。';
+  }
  }catch(e){el.style.display='';el.textContent='读不到服务端状态，无法确认这一页是否适用：'+e.message;}}
 async function pwAct(a){try{const b={action:a};if(a!=='check'){b.name=$('pwn').value.trim();b.pw=$('pwp').value.trim();}
  if((a==='check'||a==='get')&&$('pwreveal').checked)b.reveal=true;
  const r=await post('/api/password',b);$('pwout').style.display='block';
  $('pwout').innerHTML=hl(r.out||'')+(r.note?'\n\n<b>'+esc(r.note)+'</b>':'');if(r.pw)toast(r.name+' 的新密码：'+r.pw,'ok');}catch(e){toast(e.message,'err');}}
-async function genPw(n){if(!confirm('给 '+n+' 生成一个随机 6 位数字登录密码？\n\n生成后密码只显示一次，请立即抄下来 —— 面板不会留副本，关掉页面就再也查不回来（只能重新生成）。\n\n如果 '+n+' 现在正在线，他需要重新登录一次。'))return;
+async function genPw(n){const hyper=!!(PWCAP&&PWCAP.loginKind==='hyper');
+ if(!confirm('给 '+n+' 生成一个随机'+(hyper?' 10 位字母数字':' 6 位数字')+'登录密码？\n\n生成后密码只显示一次，请立即抄下来 —— 面板不会留副本，关掉页面就再也查不回来（只能重新生成）。\n\n如果 '+n+' 现在正在线，他需要重新登录一次。'))return;
  try{const r=await post('/api/password',{action:'gen',name:n});
-  alert(n+' 的登录密码：'+r.pw+'\n\n进服后输：  /trigger login set '+r.pw);
-  $('secbody').insertAdjacentHTML('afterbegin','<div class="lv high" style="border-left-color:var(--ok)"><b>'+esc(n)+' 的密码已设为 '+esc(r.pw)+'</b><p>只显示这一次，关掉页面就查不回来了。进服后输 <code>/trigger login set '+esc(r.pw)+'</code>。</p></div>');
+  alert(n+' 的登录密码：'+r.pw+(hyper?'\n\n进服后在登录屏幕键盘输入（只有大写字母、数字和下划线，没有小写字母）。':'\n\n进服后输：  /trigger login set '+r.pw));
+  $('secbody').insertAdjacentHTML('afterbegin','<div class="lv high" style="border-left-color:var(--ok)"><b>'+esc(n)+' 的密码已设为 '+esc(r.pw)+'</b><p>只显示这一次，关掉页面就查不回来了。'+(hyper?'进服后用登录屏幕键盘输入（大写字母/数字/下划线）。':'进服后输 <code>/trigger login set '+esc(r.pw)+'</code>。')+'</p></div>');
   loadSec();}catch(e){toast(e.message,'err');}}
 
 // ---------- 访问记录 ----------
@@ -4528,6 +4546,12 @@ async function loadRealIp(){
   const modeLabel={paper:'Paper 内置',mod:'模组读取 PROXY',proxy:'代理入站',unsupported:'无原生支持'}[r.mode]||r.mode;
   pills.push('<span class="pill '+(r.mode==='unsupported'?'warn':'')+'">'+esc(modeLabel)+'</span>');
   pills.push('<span class="pill '+(r.enabled?'ok':'bad')+'">'+(r.enabled?'已启用':'未启用')+'</span>');
+  const hc=r.haproxy||{};
+  if(hc.installed&&hc.exists){
+   pills.push('<span class="pill '+(hc.enabled&&!hc.needsPatch?'ok':'bad')+'">HAProxyCompat 配置 '+(hc.enabled?'enabled':'disabled')+'</span>');
+   if(hc.requireProxy)pills.push('<span class="pill '+(r.enabled?'ok':'warn')+'">仅接受 PROXY 头</span>');
+  }
+  if(hc.needsPatch)pills.push('<span class="pill bad">上游 jar 在 26.3 会崩</span>');
   if(r.mc)pills.push('<span class="pill">'+esc(r.kindLabel)+' · '+esc(r.mc)+'</span>');
   if(r.likelyProxy)pills.push('<span class="pill bad">日志里全是本机回环</span>');
   if(r.preventProxy)pills.push('<span class="pill bad">prevent-proxy-connections=true</span>');
@@ -4541,7 +4565,33 @@ async function loadRealIp(){
    else h+='<div class="row"><span class="tag o">proxies.proxy-protocol 已开</span><button class="b sm" onclick="loadRealIp()">重新检查</button></div>';
   }else if(r.mode==='mod'){
    if((r.mods.installed||[]).length){
-    h+='<div class="row" style="flex-wrap:wrap"><span class="tag o">已装 '+esc(r.mods.installed.map(x=>x.name||x.file).join('、'))+'</span><span class="hint" style="margin:0">重启服务端后生效；frp 必须发 PROXY v2，否则直连会失败。</span></div>';
+    const files=r.mods.installed.map(x=>x.file||x.name||'').filter(Boolean).join('、');
+    h+='<div class="row" style="flex-wrap:wrap"><span class="tag o">已装 '+esc(r.mods.installed.map(x=>x.name||x.file).join('、'))+'</span>'
+      +(hc.needsPatch?'<span class="tag r">上游 jar 在 NeoForge 26.3 启动会崩</span>':'')
+      +(hc.exists&&hc.enabled&&!hc.needsPatch?'<span class="tag o">配置已启用</span>':'')
+      +'<button class="b sm" onclick="loadRealIp()">重新检查</button></div>';
+    if(hc.needsPatch){
+     const p=r.mods.recommended;
+     h+='<p class="hint" style="color:var(--err)">当前 HAProxyCompat 的 jar 还是上游原版，NeoForge 26.3 会因 ModConfig.Type.COMMON 直接崩服。'
+      +(p?'点右边按钮重新安装，面板会自动把它改成 STARTUP 再装（或停服后手动换成 proxy-v2 里的 patched jar）：':'停服后换成修复版 jar 再启动。')
+      +'</p>'+(p?'<div class="row"><button class="b go" onclick="realipInstall(\''+jslit(p.id)+'\',this)">重新安装修复版 '+esc(p.name)+'</button></div>':'');
+    }else if(hc.installed&&!hc.exists){
+     h+='<p class="hint" style="color:var(--warn)">还没找到 <code>'+esc(hc.file||'config/haproxycompat-startup.toml')+'</code>：先重启一次服务端让 HAProxyCompat 生成配置，再回来检查 enabled 和 trusted_proxies。</p>';
+    }else if(hc.installed&&!hc.enabled){
+     h+='<p class="hint" style="color:var(--warn)">配置里 <code>enabled = false</code>：模组装了但不会读 PROXY 头；去「配置文件」页把 enabled 改成 true 再重启服务端。</p>';
+    }else if(hc.installed){
+     h+='<p class="hint" style="color:var(--ok)">HAProxyCompat 配置已启用：<code>enabled=true</code> · <code>require_proxy_protocol='+esc(String(!!hc.requireProxy))+'</code> · 信任 '
+      +esc((hc.trustedProxies||[]).length?(hc.trustedProxies||[]).join('、'):'（空列表）')
+      +'。'+(hc.requireProxy?'当前会拒绝不带有效 PROXY 头的直连；':'当前允许直连和代理混用；')
+      +'frpc 对应 proxy 必须带 <code>transport.proxyProtocolVersion = "v2"</code>。</p>';
+    }else{
+     h+='<p class="hint" style="color:var(--warn)">重启服务端后生效；frp 必须发 PROXY v2，否则直连会失败。</p>';
+    }
+    if(hc.exists){
+     h+='<p class="hint">HAProxyCompat 配置：<code>'+esc(hc.file||'')+'</code>'
+      +(hc.kickMessage?' · 直连被拒提示：<code>'+esc(hc.kickMessage)+'</code>':'')
+      +' · log_connections='+esc(String(!!hc.logConnections))+'</p>';
+    }
    }else if(r.mods.recommended){
     const p=r.mods.recommended;
     h+='<div class="row"><button class="b go" onclick="realipInstall(\''+jslit(p.id)+'\',this)">安装 '+esc(p.name)+' '+esc(p.version)+'</button>'+
@@ -4566,7 +4616,7 @@ async function loadRealIp(){
    '<span class="hint" style="margin:0">frps/frpc 都要支持 v2；本机直连会失效，这是 PROXY protocol 的正常代价。</span></div></div>';
   h+='<div class="scroll" style="margin-top:var(--sp-2)"><table class="srt"><tr><th>服务端</th><th>真实 IP 方法</th><th>面板能做到</th></tr>'+
    '<tr><td>Paper / Purpur / Folia / Leaf / Gale</td><td><code>proxies.proxy-protocol: true</code>（1.18.2+）</td><td>一键写 config/paper-global.yml</td></tr>'+
-   '<tr><td>NeoForge 26.1–26.3</td><td>HAProxyCompat 1.1.0（FRP/nginx/HAProxy/Traefik）</td><td>一键从 Modrinth 装 mod</td></tr>'+
+   '<tr><td>NeoForge 26.1–26.3</td><td>HAProxyCompat 1.1.0（26.3 需把 COMMON 改成 STARTUP；FRP/nginx/HAProxy/Traefik）</td><td>一键从 Modrinth 装；26.3 自动修复后安装</td></tr>'+
    '<tr><td>Fabric 26.x</td><td>HAProxyCompat / Proxy Protocol Support / PROXY protocol Wrapper</td><td>一键装匹配版本</td></tr>'+
    '<tr><td>Forge 1.20.1</td><td>NG HaProxy Support 1.0.0</td><td>一键装</td></tr>'+
    '<tr><td>Forge 1.20.1–1.21.9</td><td>ProperProxyProtocol（ARR，只给项目页）</td><td>手动下载后上传</td></tr>'+
@@ -4587,7 +4637,8 @@ async function realipEnable(target,btn){
 }
 async function realipInstall(id,btn){
  const p=(REALIP&&REALIP.mods&&REALIP.mods.recommended)||{};
- if(!confirm('从 Modrinth 取回「'+(p.name||id)+'」并装进 mods/？\n\n装完要重启服务端；frp 必须发 PROXY v2，否则玩家会连不上。'))return;
+ if(!confirm('从 Modrinth 取回「'+(p.name||id)+'」并装进 mods/？\n\n装完要重启服务端；frp 必须发 PROXY v2，否则玩家会连不上。'
+  +(id==='haproxycompat'&&REALIP&&REALIP.kind==='neoforge'&&/^26\.3/.test(String(REALIP.mc||''))?'\n\nNeoForge 26.3 会自动把上游 1.1.0 的 COMMON 配置类型修复成 STARTUP 再安装。':'')))return;
  if(btn)busyBtn(btn,'安装中…',true);
  try{const r=await post('/api/realip/mod',{id,confirm:true});
   if(r&&r.ok){toast(r.note||'已安装','ok');await loadRealIp();}
@@ -6230,9 +6281,9 @@ async function pfExtra(n) {
   } catch (e) { html += '<p class="hint" style="color:var(--err)">进服记录没查到：' + esc(e.message) + '</p>'; }
   try {
     const r = await post('/api/password', { action: 'get', name: n });
-    const none = /没有密码|unable to find|has not made any progress|could not|none is set/i.test(String(r.out || '') + String(r.note || ''));
+    const none = /没有密码|尚未在 Hyper Login 注册|unable to find|has not made any progress|could not|none is set/i.test(String(r.out || '') + String(r.note || ''));
     html += '<p class="hint">登录密码：' + (none ? '<span class="tag y">没注册过</span> 第一次进服时会被要求自己设一个'
-      : '<span class="tag">已注册</span> 计分板里有 TA 的密码（默认打码，要看去「登录密码」页）')
+      : '<span class="tag">已注册</span> ' + (r.backend === 'hyper' ? 'Hyper Login 命令存储里有 TA 的密码（默认打码，要看去「登录密码」页）' : '计分板里有 TA 的密码（默认打码，要看去「登录密码」页）'))
       + '　<span class="mono" style="font-size:var(--fs-1)">' + esc(String(r.out || '').split(/\r?\n/)[0].slice(0, 90)) + '</span></p>';
   } catch (e) { html += '<p class="hint">密码注册状态没查到（服务器没在跑，或 RCON 不通）：' + esc(e.message) + '</p>'; }
   box.innerHTML = '<div class="card" style="margin-top:var(--sp-3)"><h2>' + ico('idcard') + ' TA 在这个服上的来历</h2>' + html + '</div>';
