@@ -3118,6 +3118,41 @@ function newJob(o) {
   j.nextRun = kind === 'once' ? j.runAt : computeNext(j, Date.now());
   return j;
 }
+// 导入/导出定时任务：导出不带内部 id/tag/运行历史，导入时逐条走 newJob 同一套校验，
+// 先去重、再预检、确认后才写盘；一次性任务时间已过的直接跳过，避免导入即触发。
+function jobImportSig(j) {
+  return [String(j.name || '').trim(), j.kind, j.at || '', j.kind === 'weekly' ? (+j.weekday || 0) : 0,
+    j.kind === 'interval' ? (+j.everyMin || 0) : 0, j.kind === 'once' ? (+j.runAt || 0) : 0,
+    (j.cmds || []).join('\n'), j.act || 'none'].join('|');
+}
+function previewJobImport(list) {
+  const valid = [], skipped = [];
+  const seen = new Set(JOBS.map(jobImportSig));
+  const now = Date.now();
+  for (let i = 0; i < list.length; i++) {
+    const raw = list[i];
+    const label = raw && typeof raw === 'object' && typeof raw.name === 'string' && raw.name.trim()
+      ? raw.name.trim().slice(0, 40) : ('#' + (i + 1));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { skipped.push({ index: i + 1, name: label, reason: '不是任务对象' }); continue; }
+    if (typeof raw.name !== 'string' || !raw.name.trim()) { skipped.push({ index: i + 1, name: label, reason: '缺少任务名' }); continue; }
+    // 只挑允许的字段；tag 不导入（tempban 自动解封这种内部标记不能从外部文件带进来）
+    const src = {
+      name: raw.name, kind: raw.kind, at: raw.at, weekday: raw.weekday, everyMin: raw.everyMin,
+      runAt: raw.runAt, cmds: raw.cmds === undefined ? [] : raw.cmds,
+      act: raw.act == null ? 'none' : raw.act, enabled: raw.enabled !== false
+    };
+    let j;
+    try { j = newJob(src); }
+    catch (e) { skipped.push({ index: i + 1, name: label, reason: e.message }); continue; }
+    if (!j.cmds.length && j.act === 'none') { skipped.push({ index: i + 1, name: j.name, reason: '既没有指令也没有额外动作' }); continue; }
+    if (j.kind === 'once' && j.runAt <= now) { skipped.push({ index: i + 1, name: j.name, reason: '一次性任务时间已过' }); continue; }
+    const sig = jobImportSig(j);
+    if (seen.has(sig)) { skipped.push({ index: i + 1, name: j.name, reason: '已存在同名同内容任务（或文件内重复）' }); continue; }
+    seen.add(sig);
+    valid.push({ index: i + 1, job: j });
+  }
+  return { valid, skipped };
+}
 loadJobs();
 setInterval(jobTick, 20000);
 setTimeout(jobTick, 8000);
@@ -8032,7 +8067,7 @@ function assetLimited(ip) {
   arr.push(now);
   return false;
 }
-const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
+const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
   '/api/servers': 20, '/api/setup/rcon': 5, '/api/setup/scan': 10, '/api/rcon/plugin': 3, '/api/runtime': 20, '/api/realip/enable': 5, '/api/realip/mod': 3,
   '/api/modmarket/stage': 6, '/api/modmarket/key': 10, '/api/crash/analyze': 30, '/api/mod/updates/apply': 4,
   '/api/pq/create': 3, '/api/pq/unlock': 6, '/api/pq/lock': 20, '/api/pq/rotate-token': 3, '/api/pq/backup/encrypt': 4,
@@ -8690,6 +8725,25 @@ setInterval(() => {
 }, 600000).unref();
 
 // 只允许编辑这些配置文件
+const CONFIG_TOP_FILES = ['server.properties', 'ops.json', 'whitelist.json', 'banned-players.json', 'banned-ips.json'];
+const CONFIG_TEXT_RE = /\.(toml|json5|json|properties|conf|cfg|yacon)$/i;
+// 配置文件列表与内容搜索共用同一份枚举：两边允许的路径必须一致，否则搜得到却打不开。
+// 符号链接/刚被删掉的文件逐个跳过，别让一个坏条目打断整个目录。
+function listConfigEntries() {
+  const out = [];
+  const walk = (d, rel) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    const r = rel ? rel + '/' + e.name : e.name;
+    if (e.isDirectory()) { walk(path.join(d, e.name), r); continue; }
+    if (!e.isFile() || !CONFIG_TEXT_RE.test(e.name)) continue;
+    try { const st = fs.lstatSync(path.join(d, e.name)); if (st.isFile()) out.push({ rel: 'config/' + r, abs: path.join(d, e.name), size: st.size, mtime: st.mtimeMs }); } catch (e2) {}
+  } } catch (err) {} };
+  walk(path.join(SERVER_DIR, 'config'), '');
+  for (const f of CONFIG_TOP_FILES) {
+    const p = path.join(SERVER_DIR, f);
+    try { const st = fs.lstatSync(p); if (st.isFile()) out.push({ rel: f, abs: p, size: st.size, mtime: st.mtimeMs }); } catch (e) {}
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
 function safeConfigPath(rel) {
   const r = String(rel || '');
   if (!r || r.includes('\0')) return null;
@@ -11146,22 +11200,35 @@ WantedBy=multi-user.target
         undocumented: items.filter(i => !known.has(i.key)).length });
     }
     if (u.pathname === '/api/files') {
-      const list = [];
-      const walk = (d, rel) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        const r = rel ? rel + '/' + e.name : e.name;
-        if (e.isDirectory()) { walk(path.join(d, e.name), r); continue; }
-        if (!e.isFile() || !/\.(toml|json5|json|properties|conf|cfg|yacon)$/i.test(e.name)) continue;
-        // 符号链接/刚被删掉的文件：逐个跳过，别让一个坏条目打断整个目录的列表。
-        try { const st = fs.lstatSync(path.join(d, e.name)); if (st.isFile()) list.push({ rel: 'config/' + r, size: st.size, mtime: st.mtimeMs }); } catch (e2) {}
-      } } catch (err) {} };
-      walk(path.join(SERVER_DIR, 'config'), '');
-      // 这几个文件必须和 safeConfigPath 的允许列表严格一致 —— 以前这里多列了 usercache.json，
-      // 点它会得到"路径不在允许范围内"，等于界面上摆了个坏按钮
-      for (const f of ['server.properties', 'ops.json', 'whitelist.json', 'banned-players.json', 'banned-ips.json']) {
-        const p = path.join(SERVER_DIR, f);
-        try { const st = fs.lstatSync(p); if (st.isFile()) list.push({ rel: f, size: st.size, mtime: st.mtimeMs }); } catch (e) {}
+      const files = listConfigEntries().map(f => ({ rel: f.rel, size: f.size, mtime: f.mtime }));
+      return send(200, { files });
+    }
+    if (u.pathname === '/api/files/search') {
+      const q = String(u.searchParams.get('q') || '').trim();
+      if (!q) return send(400, { error: '要带 q（搜什么内容）' });
+      if (q.length > 60) return send(400, { error: '搜索词太长（最多 60 个字符）' });
+      if (/[\r\n\0]/.test(q)) return send(400, { error: '搜索词里不能有换行或控制字符' });
+      const needle = q.toLowerCase();
+      const hits = [], skippedBig = [];
+      let scanned = 0, truncated = false;
+      const MAX_HITS = 200;
+      for (const f of listConfigEntries()) {
+        if (f.size > 2e6) { skippedBig.push(f.rel); continue; }
+        let text;
+        try { text = fs.readFileSync(f.abs, 'utf8'); } catch (e) { continue; }
+        // 顶层 server.properties 先打码再搜，避免搜索结果把 RCON 密码等密钥原文带出来
+        if (f.rel === 'server.properties') text = redactPropsText(text);
+        const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+        scanned++;
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (!line.toLowerCase().includes(needle)) continue;
+          if (hits.length >= MAX_HITS) { truncated = true; break; }
+          hits.push({ rel: f.rel, line: i + 1, text: line.length > 240 ? line.slice(0, 240) + '…' : line });
+        }
+        if (truncated) break;
       }
-      return send(200, { files: list.sort((a, b) => a.rel.localeCompare(b.rel)) });
+      return send(200, { q, hits, scanned, skippedBig, truncated });
     }
     if (u.pathname === '/api/file' && req.method === 'GET') {
       const abs = safeConfigPath(u.searchParams.get('p'));
@@ -11698,6 +11765,38 @@ WantedBy=multi-user.target
     }
 
     // ---------- 定时任务 ----------
+    if (u.pathname === '/api/jobs/export') {
+      if (req.method !== 'GET') return send(405, { error: 'GET only' });
+      const jobs = JOBS.map(j => ({
+        name: j.name, kind: j.kind, at: j.at || '', weekday: j.weekday || 0, everyMin: j.everyMin || 0,
+        runAt: j.kind === 'once' ? (+j.runAt || 0) : 0,
+        cmds: Array.isArray(j.cmds) ? j.cmds.slice() : [], act: j.act || 'none', enabled: j.enabled !== false
+      }));
+      return send(200, { format: 'mcpanel-jobs', version: 1, exportedAt: Date.now(), jobs });
+    }
+    if (u.pathname === '/api/jobs/import') {
+      if (req.method !== 'POST') return send(405, { error: 'POST only' });
+      const b = await readBody(req);
+      const list = b.jobs;
+      if (!Array.isArray(list) || !list.length) return send(400, { error: '要带 jobs（任务数组），不能为空' });
+      if (list.length > 100) return send(400, { error: '一次最多导入 100 个任务' });
+      const p = previewJobImport(list);
+      if (b.confirm !== true) return send(200, {
+        dryRun: true, total: list.length, existing: JOBS.length,
+        valid: p.valid.map(v => ({ index: v.index, name: v.job.name, kind: v.job.kind })),
+        skipped: p.skipped,
+        note: p.valid.length ? '预检通过，确认后才会写入任务表。' : '没有可导入的任务。'
+      });
+      if (!p.valid.length) return send(200, { ok: true, imported: 0, skipped: p.skipped, jobs: JOBS, note: '没有可导入的任务，任务表未改动。' });
+      if (JOBS.length + p.valid.length > 300) return send(400, { error: '导入后任务总数会超过 300 条上限，请先清理旧任务' });
+      for (const v of p.valid) JOBS.push(v.job);
+      if (!saveJobs()) { reloadJobsFromDisk(); return send(500, { error: '导入的任务没能写进 jobs.json（文件读坏了或面板目录不可写），任务表已恢复成盘上的旧内容。' }); }
+      audit('panel', '导入定时任务 ' + p.valid.length + ' 条：' + p.valid.map(v => v.job.name).slice(0, 8).join('、') + (p.valid.length > 8 ? ' 等' : '') + (p.skipped.length ? '；跳过 ' + p.skipped.length + ' 条' : ''));
+      return send(200, {
+        ok: true, imported: p.valid.length, skipped: p.skipped, jobs: JOBS,
+        note: '已导入 ' + p.valid.length + ' 条任务' + (p.skipped.length ? '，跳过 ' + p.skipped.length + ' 条' : '') + '。'
+      });
+    }
     if (u.pathname === '/api/jobs') {
       if (req.method === 'GET') {
         return send(200, {

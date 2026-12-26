@@ -1499,7 +1499,11 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <div id="jobtbl" class="scroll" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div>
   <div class="row" style="margin-top:var(--sp-2)"><button class="b" onclick="loadJobsUI()">刷新</button>
     <button class="b" onclick="forgetOnce()">清掉已过期的一次性任务</button>
-    <button class="b go" onclick="newJobForm()">新建任务…</button></div></div>
+    <button class="b" onclick="exportJobs()">导出任务 JSON</button>
+    <button class="b" onclick="$('jimport').click()">导入任务 JSON</button>
+    <input type="file" id="jimport" accept=".json,application/json" style="display:none" onchange="importJobs(this)">
+    <button class="b go" onclick="newJobForm()">新建任务…</button></div>
+  <p class="hint" style="margin-top:var(--sp-2)">导出文件只含任务名、时间、指令和动作，不带本机的内部编号；导入前会先预检并让你确认，已存在的同名同内容任务和已过期的一次性任务会自动跳过。</p></div>
  <div class="card"><h2 id="jobformttl"><svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg> 新建定时任务</h2>
   <div class="row"><input id="jname" placeholder="任务名，例如 凌晨存盘备份" style="width:230px">
     <select id="jkind"><option value="daily">每天固定时间</option><option value="weekly">每周固定时间</option><option value="interval">每隔 N 分钟</option><option value="once">一次性（指定日期时间）</option></select>
@@ -1535,6 +1539,25 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <p class="hint"><b>代价要先知道</b>：预生成会占满 CPU 和磁盘 IO，跑的时候服务器会明显卡，朋友在的时候别开。
   半径 500 圈大约是 100 万个区块里的一圈，出生点周围 300~500 够用；之后朋友跑出去探索时才不用现生成。
   预生成只影响延迟，不会改任何已有地形。</p></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-bolt"></use></svg> 世界快捷控制</h2>
+  <div class="row"><span class="pill">时间</span>
+   <button class="b" onclick="worldCmd('time set day')">白天</button>
+   <button class="b" onclick="worldCmd('time set noon')">中午</button>
+   <button class="b" onclick="worldCmd('time set night')">夜晚</button>
+   <input id="wtime" type="number" min="0" max="24000" step="1" value="1000" style="width:104px" placeholder="0-24000">
+   <button class="b" onclick="worldTimeSet()">设为指定 tick</button></div>
+  <div class="row" style="margin-top:var(--sp-2)"><span class="pill">天气</span>
+   <button class="b" onclick="worldCmd('weather clear')">晴天</button>
+   <button class="b" onclick="worldCmd('weather rain')">下雨</button>
+   <button class="b" onclick="worldCmd('weather thunder')">雷暴</button></div>
+  <div class="row" style="margin-top:var(--sp-2)"><span class="pill">难度</span>
+   <button class="b" onclick="worldCmd('difficulty peaceful')">和平</button>
+   <button class="b" onclick="worldCmd('difficulty easy')">简单</button>
+   <button class="b" onclick="worldCmd('difficulty normal')">普通</button>
+   <button class="b" onclick="worldCmd('difficulty hard')">困难</button>
+   <button class="b" onclick="worldCmd('save-all')">立即存盘</button></div>
+  <pre id="wcout" style="display:none"></pre>
+  <p class="hint">时间 tick 范围 0-24000（0 = 早上 6 点，6000 = 中午，18000 = 午夜）。指令走 RCON，执行成功会自动刷新上面的世界状态，每次执行都会记进审计日志。</p></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-grid"></use></svg> 世界状态</h2><div class="grid" id="wgrid"></div>
   <p class="hint">这几项是实时从服务端取的：<code>worldborder get</code> / <code>forceload query</code> / <code>time query</code> / <code>difficulty</code>，
   出生点是从 <code>level.dat</code> 读的（26.3 没有对应指令）。常加载区块里那个 <code>[0,0]</code> 是登录密码工作包为了存放未登录玩家的物品而钉住的，别去解。</p></div>
@@ -1593,6 +1616,9 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <button class="b" onclick="loadFiles()">刷新列表</button>
   <button class="b" onclick="readFile()">读取</button>
   <button class="b go" onclick="writeFile()">保存</button></div>
+  <div class="row" style="margin-top:var(--sp-2)"><input id="fq" placeholder="在这些配置里搜内容，例如 maxPlayers / enabled" style="flex:1;min-width:260px" onkeydown="if(event.key==='Enter')searchFiles()">
+   <button class="b" onclick="searchFiles()">搜索内容</button><span class="hint" id="fsmeta" style="margin:0"></span></div>
+  <div id="fsearch" style="margin-top:var(--sp-2)"></div>
   <p class="hint">只能编辑 <code>server\config\</code> 下的配置和几个名单文件，路径由服务端校验，改不了别的地方。多数模组配置要重启才生效。</p>
   <textarea id="fedit" rows="22" style="margin-top:var(--sp-3)" placeholder="选文件后点「读取」"></textarea>
   <div class="row" style="margin-top:var(--sp-2)">
@@ -3261,6 +3287,18 @@ async function ckStart(){const rad=$('ckr').value||'?';
   $('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out+'\n'+r.progress);toast(ok?'已开始，进度在本页刷新':('没开始：'+String(r.out||'').replace(/\s+/g,' ').slice(0,80)),ok?'ok':'err');if(ok)loadGen();}catch(e){toast(e.message,'err');}}
 const loadWd=async()=>{try{const r=await api('/api/watchdog');
  $('wdlog').innerHTML=r.lines.length?hl(r.lines.join('\n')):'还没有记录 —— 说明服务器没出现过「崩溃后被自动拉起」。';}catch(e){toast(e.message,'err');}};
+async function worldCmd(cmd){
+ try{const r=await post('/api/cmd',{cmd});const ok=r.ok!==false;const out=$('wcout');out.style.display='block';
+  out.innerHTML=hl('> '+cmd+'\n'+String(r.out||''));
+  toast(ok?(String(r.out||'已执行').replace(/\s+/g,' ').slice(0,60)||'已执行'):('没执行成功：'+String(r.out||'').replace(/\s+/g,' ').slice(0,70)),ok?'ok':'err');
+  if(ok)loadGen();
+ }catch(e){toast(e.message,'err');}
+}
+function worldTimeSet(){
+ const raw=String($('wtime').value||'').trim();
+ if(!/^\d{1,5}$/.test(raw)||+raw<0||+raw>24000)return toast('时间 tick 要是 0 到 24000 的整数','err');
+ worldCmd('time set '+(+raw));
+}
 
 // ---------- 备份 ----------
 async function bk(k,el){
@@ -3683,6 +3721,29 @@ function fileSelChanged(){FILEREAD={path:'',text:''};const out=$('fout');if(out)
 async function writeFile(){const p=$('fsel').value;if(!p)return toast('先选文件','err');
  if(FILEREAD.path!==p)return toast('选中的文件和编辑器里加载的不是同一个 —— 先点「读取」再改/保存（避免把别的文件内容写进来）','err');
  try{const r=await post('/api/file',{path:p,text:$('fedit').value});FILEREAD.text=$('fedit').value;$('fout').style.display='block';$('fout').textContent=r.note||'已保存';toast('已保存 '+p,'ok');loadFileHist();}catch(e){toast(e.message,'err');}}
+// 跨配置文件搜内容：结果里的「打开」会切到对应文件并选中匹配行
+async function searchFiles(){
+ const q=$('fq').value.trim();if(!q)return toast('先输入要搜索的内容','err');
+ const box=$('fsearch'),meta=$('fsmeta');if(box)box.innerHTML='<p class="hint" style="margin:0">搜索中…</p>';
+ try{const r=await api('/api/files/search?q='+encodeURIComponent(q));
+  if(meta)meta.textContent='搜了 '+r.scanned+' 个文件'+(r.skippedBig&&r.skippedBig.length?'，跳过 '+r.skippedBig.length+' 个超过 2 MB 的文件':'')+(r.truncated?'，结果超过 '+r.hits.length+' 条已截断':'');
+  if(!r.hits.length){if(box)box.innerHTML='<p class="hint" style="margin:0">没有找到「'+esc(q)+'」'+(r.skippedBig&&r.skippedBig.length?'（有 '+r.skippedBig.length+' 个超过 2 MB 的文件未搜）':'')+'。</p>';toast('没有匹配内容','warn');return;}
+  box.innerHTML='<div class="scroll" style="max-height:260px"><table class="srt"><tr><th style="width:200px">文件</th><th style="width:52px">行</th><th>内容</th><th style="width:72px"></th></tr>'
+   +r.hits.map(h=>'<tr><td class="mono" style="font-size:var(--fs-1)">'+esc(h.rel)+'</td><td class="mono">'+(+h.line||1)+'</td><td class="mono" style="font-size:var(--fs-1);white-space:pre-wrap;word-break:break-all">'+esc(h.text||'')+'</td>'
+    +'<td><button class="b sm" onclick="openSearchHit(\''+jslit(h.rel)+'\','+(+h.line||1)+')">打开</button></td></tr>').join('')+'</table></div>';
+  toast('找到 '+r.hits.length+' 处匹配'+(r.truncated?'（已截断）':''),'ok');
+ }catch(e){if(box)box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(e.message)+'</p>';toast(e.message,'err');}
+}
+async function openSearchHit(rel,line){
+ const sel=$('fsel');if(![...sel.options].some(o=>o.value===rel)){const o=document.createElement('option');o.value=rel;o.textContent=rel;sel.appendChild(o);}
+ sel.value=rel;fileSelChanged();await readFile();
+ if(FILEREAD.path!==rel)return;
+ const ta=$('fedit'),lines=ta.value.split('\n'),target=Math.max(1,Math.min(lines.length,line|0));
+ let pos=0;for(let i=0;i<target-1;i++)pos+=lines[i].length+1;
+ ta.focus();ta.setSelectionRange(pos,pos+lines[target-1].length);
+ ta.scrollTop=Math.max(0,(target-4)*(ta.scrollHeight/Math.max(1,lines.length)));
+ ta.scrollIntoView({block:'nearest'});
+}
 // 配置文件编辑器的历史快照（3.51）：server.properties 复用设置页的配置历史，其它文件走 /api/filehistory。
 async function loadFileHist(){
  const p=$('fsel')?$('fsel').value:'',box=$('fhist'),meta=$('fhistmeta');
@@ -5743,6 +5804,38 @@ async function forgetOnce(){
     // 后端会故意留下"人还封着"的自动解封任务 —— 不说破就等于告诉用户"清干净了"，而其实没有。
     toast(kp?('清掉了过期的一次性任务；有 '+kp+' 条自动解封没清（对应的人还在封禁名单里），去「封禁与名单」页处理'):
       '已清掉过期的一次性任务',kp?'warn':'ok');}catch(e){toast(e.message,'err');}
+}
+async function exportJobs(){
+  try{const r=await api('/api/jobs/export');
+   const blob=new Blob([JSON.stringify(r,null,2)],{type:'application/json'});
+   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+   const d=new Date(),p=n=>String(n).padStart(2,'0');
+   a.download='mcpanel-jobs-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'.json';
+   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+   toast('已导出 '+(r.jobs||[]).length+' 个任务','ok');
+  }catch(e){toast(e.message,'err');}
+}
+async function importJobs(inp){
+  const f=inp.files&&inp.files[0];inp.value='';if(!f)return;
+  if(f.size>256*1024)return toast('导入文件太大（最多 256 KB）','err');
+  let parsed;try{parsed=JSON.parse(await f.text());}catch(e){return toast('文件不是合法 JSON','err');}
+  const list=Array.isArray(parsed)?parsed:(parsed&&Array.isArray(parsed.jobs)?parsed.jobs:null);
+  if(!list||!list.length)return toast('文件里没有任务列表','err');
+  const out=$('jobout');
+  try{
+   const pre=await post('/api/jobs/import',{jobs:list,confirm:false});
+   const lines=[]
+    .concat((pre.valid||[]).map(x=>'将导入：'+x.name+(x.kind?'（'+x.kind+'）':'')))
+    .concat((pre.skipped||[]).map(x=>'跳过：'+x.name+' — '+x.reason));
+   if(out){out.style.display='block';out.textContent=lines.join('\n')||pre.note||'';}
+   if(!pre.valid||!pre.valid.length){toast('没有可导入的任务（'+(pre.skipped||[]).length+' 条被跳过）','warn');return;}
+   const preview=lines.slice(0,24).join('\n')+(lines.length>24?'\n…共 '+lines.length+' 条': '');
+   if(!confirm('导入 '+pre.valid.length+' 个任务？\n\n'+preview))return;
+   const r=await post('/api/jobs/import',{jobs:list,confirm:true});
+   JOBS=r.jobs||JOBS;JOBS_LOADED=true;if(typeof paintDband==='function')paintDband();renderJobs();
+   if(out){out.style.display='block';out.textContent=(r.note||'')+(r.skipped&&r.skipped.length?'\n'+r.skipped.map(x=>'跳过：'+x.name+' — '+x.reason).join('\n'):'');}
+   toast('已导入 '+(r.imported||0)+' 个任务'+((r.skipped||[]).length?'，跳过 '+(r.skipped||[]).length+' 个':''),'ok');
+  }catch(e){toast(e.message,'err');}
 }
 function toLocalInput(ts){
   const d=new Date(ts||Date.now()+864e5),p=n=>String(n).padStart(2,'0');

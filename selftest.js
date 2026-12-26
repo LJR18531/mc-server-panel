@@ -2962,7 +2962,8 @@ process.on('unhandledRejection', crash);
   ok('跨盘移走忘名字文件有复制+删除兜底；配置列表跳过坏链接；名单缓存与 ops.json 原子写入',
     src.includes("if (e5.code !== 'EXDEV') throw e5;") && src.includes('fs.copyFileSync(x.p, dst); fs.unlinkSync(x.p);') &&
       src.includes('const dst = path.join(bak, x.rel.replace(') &&
-      src.includes("if (!e.isFile() || !/\\.(toml|json5|json|properties|conf|cfg|yacon)$/i.test(e.name)) continue;") &&
+      src.includes("const CONFIG_TEXT_RE = /\\.(toml|json5|json|properties|conf|cfg|yacon)$/i;") &&
+      src.includes('if (!e.isFile() || !CONFIG_TEXT_RE.test(e.name)) continue;') &&
       src.includes('writeJsonSafe(p, keep)') && src.includes('writeJsonSafe(F, keep)'),
     'EXDEV 兜底、普通文件过滤、2 处原子写');
 
@@ -6965,6 +6966,76 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     ok('3.51.3 运行期：坏形状名单/缓存不再把首页打 500，坏封禁名单也不会误删自动解封任务（临时实例）',
       live313, live313Detail);
   }
+
+  // ---------- 全面改进：配置内容搜索 / 定时任务导入导出 / 世界快捷控制 ----------
+  if (!PROPS_TEXT) skip('配置文件内容搜索：能跨文件命中并返回行号；缺 q 回 400；搜 server.properties 不会把打码的 RCON 密码搜出来', '没读到 server.properties，不猜结果');
+  else {
+    let srOk = false, srDetail = '';
+    try {
+      const bad = await req({ path: '/api/files/search', headers: A });
+      const badJ = jsonOf(bad) || {};
+      const r1 = await req({ path: '/api/files/search?q=' + encodeURIComponent('enable-rcon'), headers: A });
+      const j1 = jsonOf(r1) || {};
+      const hits1 = Array.isArray(j1.hits) ? j1.hits : [];
+      const pwM = /^rcon\.password=(.+)$/m.exec(PROPS_TEXT);
+      const pw = pwM ? pwM[1].trim() : '';
+      let leak = 0;
+      if (pw) {
+        const r2 = await req({ path: '/api/files/search?q=' + encodeURIComponent(pw), headers: A });
+        const j2 = jsonOf(r2) || {};
+        leak = (j2.hits || []).filter(h => String(h.text || '').includes(pw)).length;
+      }
+      srOk = r1.status === 200 && j1.q === 'enable-rcon' && typeof j1.scanned === 'number' && Array.isArray(j1.skippedBig) &&
+        hits1.some(h => h.rel === 'server.properties' && +h.line > 0) && bad.status === 400 && /q/.test(String(badJ.error || '')) && leak === 0;
+      srDetail = 'search=' + r1.status + ' hits=' + hits1.length + ' scanned=' + j1.scanned + ' noQ=' + bad.status + ' 密钥泄漏=' + leak;
+    } catch (e) { srDetail = '抛错 ' + e.message; }
+    ok('配置文件内容搜索：能跨文件命中并返回行号；缺 q 回 400；搜 server.properties 不会把打码的 RCON 密码搜出来', srOk, srDetail);
+  }
+  {
+    let jOk = false, jDetail = '';
+    try {
+      const exp = await req({ path: '/api/jobs/export', headers: A });
+      const ej = jsonOf(exp) || {};
+      const exNoInternal = Array.isArray(ej.jobs) && ej.jobs.every(j => !has(j, 'id') && !has(j, 'tag'));
+      const before = jsonOf(await req({ path: '/api/jobs', headers: A })) || {};
+      const nm = 'zz导入测试' + process.pid;
+      const good = { name: nm, kind: 'interval', everyMin: 30, cmds: ['say import-test'], act: 'none', enabled: false, id: 'hack', tag: 'tempban:x' };
+      const badKind = { name: nm + '-bad', kind: 'nope', cmds: ['say x'] };
+      const expired = { name: nm + '-old', kind: 'once', runAt: Date.now() - 60000, cmds: ['say x'] };
+      const list = [good, badKind, expired, Object.assign({}, good)];
+      const dry = await req({ method: 'POST', path: '/api/jobs/import', headers: A }, { jobs: list });
+      const dj = jsonOf(dry) || {};
+      const after = jsonOf(await req({ path: '/api/jobs', headers: A })) || {};
+      const dryOk = dry.status === 200 && dj.dryRun === true && (dj.valid || []).length === 1 &&
+        (dj.skipped || []).length === 3 && (before.jobs || []).length === (after.jobs || []).length;
+      const imp = await req({ method: 'POST', path: '/api/jobs/import', headers: A }, { jobs: list, confirm: true });
+      const ij = jsonOf(imp) || {};
+      const imported = (ij.jobs || []).find(j => j.name === nm);
+      const impOk = imp.status === 200 && ij.imported === 1 && imported && imported.enabled === false &&
+        !imported.tag && imported.id !== 'hack' && (ij.skipped || []).length === 3;
+      const dup = await req({ method: 'POST', path: '/api/jobs/import', headers: A }, { jobs: [good], confirm: true });
+      const duj = jsonOf(dup) || {};
+      const dupOk = dup.status === 200 && duj.imported === 0 && (duj.skipped || []).length === 1;
+      let delOk = !imported;
+      if (imported && imported.id) {
+        const del = await req({ method: 'POST', path: '/api/jobs', headers: A }, { action: 'delete', id: imported.id });
+        delOk = del.status === 200;
+      }
+      const badReq = await req({ method: 'POST', path: '/api/jobs/import', headers: A }, { jobs: [] });
+      jOk = exp.status === 200 && ej.format === 'mcpanel-jobs' && exNoInternal && dryOk && impOk && dupOk && delOk && badReq.status === 400;
+      jDetail = 'export=' + exp.status + '/' + exNoInternal + ' dry=' + dry.status + '(' + (dj.valid || []).length + '/' + (dj.skipped || []).length +
+        ') imp=' + imp.status + '/' + ij.imported + ' dup=' + duj.imported + ' del=' + delOk + ' empty=' + badReq.status;
+    } catch (e) { jDetail = '抛错 ' + e.message; }
+    ok('定时任务导出/导入：预检不落盘、坏任务/过期任务/重复任务会跳过；确认后导入的是停用任务且不带内部 id/tag，重复导入不再加，最后能删掉', jOk, jDetail);
+  }
+  ok('本轮新增界面接线完整：配置内容搜索、任务导入导出按钮、世界快捷控制（含 tick 校验）',
+    /id="fq"[\s\S]{0,320}?searchFiles\(\)/.test(page.text) && /async function searchFiles\(/.test(page.text) &&
+      /async function openSearchHit\(/.test(page.text) && /jslit\(h\.rel\)/.test(page.text) &&
+      /onclick="exportJobs\(\)"/.test(page.text) && /onchange="importJobs\(this\)"/.test(page.text) &&
+      /async function exportJobs\(/.test(page.text) && /async function importJobs\(/.test(page.text) &&
+      /onclick="worldCmd\('time set day'\)"/.test(page.text) && /function worldTimeSet\(/.test(page.text) &&
+      /raw<0\|\|\+raw>24000/.test(page.text) && /function worldCmd\(cmd\)/.test(page.text),
+    '配置搜索：fq/searchFiles/openSearchHit/jslit；任务：exportJobs/importJobs 与按钮；世界：worldCmd/worldTimeSet/tick 校验');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');
