@@ -2756,13 +2756,13 @@ async function playerOp(){
  const pv=$('opv'),pc=$('opc'),b={op:k,target:t};
  if(k==='give'){b.item=pv?pv.value.trim():'';b.count=pc?pc.value:'1';if(!b.item)return toast('要填物品 ID','err');}
  else if(pv)b.v=pv.value;
- try{const r=await post('/api/playerop',b);$('opout').style.display='block';$('opout').innerHTML='<b>&gt; '+esc(r.cmd)+'</b>\n'+hl(r.out);toast('已执行','ok');}catch(e){toast(e.message,'err');}}
+ try{const r=await post('/api/playerop',b);const ok=r.ok!==false;$('opout').style.display='block';$('opout').innerHTML='<b>&gt; '+esc(r.cmd)+'</b>\n'+hl(r.out);toast(ok?'已执行':'执行失败，见下方回文',ok?'ok':'err');}catch(e){toast(e.message,'err');}}
 
 // ---------- 传送 ----------
 async function doTp(mode){try{const b={mode,target:$('tpt').value,dim:$('tpdim').value,x:$('tpx').value,y:$('tpy').value,z:$('tpz').value,yaw:$('tpyaw').value,pitch:$('tppit').value,dest:$('tpdst').value};
- const r=await post('/api/tp',b);$('tpout').style.display='block';$('tpout').innerHTML='<b>&gt; '+esc(r.cmd)+'</b>\n'+hl(r.out);toast('已执行','ok');}catch(e){toast(e.message,'err');}}
+ const r=await post('/api/tp',b);const ok=r.ok!==false;$('tpout').style.display='block';$('tpout').innerHTML='<b>&gt; '+esc(r.cmd)+'</b>\n'+hl(r.out);toast(ok?'已执行':'执行失败，见下方回文',ok?'ok':'err');}catch(e){toast(e.message,'err');}}
 async function tpSpawn(){const t=$('tpt').value;if(!t)return toast('先填目标','err');
- try{const r=await post('/api/tp',{mode:'world',target:t});$('tpout').style.display='block';$('tpout').innerHTML='<b>&gt; '+esc(r.cmd)+'</b>\n'+hl(r.out);toast('已传到世界出生点','ok');}catch(e){toast(e.message,'err');}}
+ try{const r=await post('/api/tp',{mode:'world',target:t});const ok=r.ok!==false;$('tpout').style.display='block';$('tpout').innerHTML='<b>&gt; '+esc(r.cmd)+'</b>\n'+hl(r.out);toast(ok?'已传到世界出生点':'执行失败，见下方回文',ok?'ok':'err');}catch(e){toast(e.message,'err');}}
 async function readPos(){const t=$('tpt').value.trim();if(!t)return toast('先填目标','err');
  try{const r=await post('/api/cmd',{cmd:'data get entity '+t+' Pos'});
   const m=String(r.out||'').match(/-?[\d.]+[dD]?\s*,\s*-?[\d.]+[dD]?\s*,\s*-?[\d.]+/);
@@ -2770,7 +2770,17 @@ async function readPos(){const t=$('tpt').value.trim();if(!t)return toast('先�
   const [x,y,z]=m[0].split(',').map(s=>parseFloat(s));
   $('tpx').value=x.toFixed(1);$('tpy').value=y.toFixed(1);$('tpz').value=z.toFixed(1);
   const d=await post('/api/cmd',{cmd:'data get entity '+t+' Dimension'});
-  const dm=String(d.out||'').match(/minecraft:([a-z_]+)/);if(dm)$('tpdim').value=dm[1]==='overworld'?'overworld':dm[1];
+  const dm=String(d.out||'').match(/\b([a-z0-9_.-]+:[a-z0-9_.\/-]+)\b/),sel=$('tpdim');
+  if(dm&&sel){
+   const full=dm[1];
+   const van=full==='minecraft:overworld'?'overworld':full==='minecraft:the_nether'?'nether':full==='minecraft:the_end'?'the_end':'';
+   if(van)sel.value=van;
+   else{
+    // 模组维度（名字里常有数字/斜杠）以前被 /minecraft:([a-z_]+)/ 漏掉，界面会把坐标填了却留在旧维度。
+    if(![...sel.options].some(o=>o.value===full)){const o=document.createElement('option');o.value=full;o.textContent=full;sel.appendChild(o);}
+    sel.value=full;
+   }
+  }else if(sel)sel.value='';
   $('tpout').style.display='block';$('tpout').innerHTML=hl(String(r.out));toast('已填入 '+t+' 的坐标','ok');
  }catch(e){toast(e.message,'err');}}
 // BlockHistory 模组：查某个坐标最近被谁破坏/放置过（只读，结果打到控制台页的输出里）
@@ -2986,9 +2996,14 @@ async function loadBans(){try{const r=await api('/api/bans'),s=await api('/api/s
 // 是能在盘上查的（模组 jar 名 / datapacks 目录），查到了就报依据，查不到就把话说在前头 ——
 // 给一个静默失败的按钮列表比直接说"这页对你没用"坏得多。
 let PWCAP=null;
+let PWDEF_RULE='',PWDEF_HELP='';
 async function loadPwCap(){const el=$('pwcaps');if(!el)return;
  try{const s=await api('/api/status');const c=(s&&s.caps)||{};PWCAP=c;
   const kind=c.loginKind||(c.login==='found'?'login_pack':'none');
+  // 首次渲染前记住原始说明，切回旧 login_pack / 没检测到保护时恢复，避免残留 Hyper 文案。
+  const rEl=$('pwrule'),hEl=$('pwselfhelp');
+  if(rEl&&!PWDEF_RULE)PWDEF_RULE=rEl.innerHTML;
+  if(hEl&&!PWDEF_HELP)PWDEF_HELP=hEl.innerHTML;
   el.style.display='';
   if(kind==='hyper'){
    el.innerHTML='已检测到 <b>Hyper Login</b>（'+esc(c.loginHow||'')+'）。'
@@ -3005,10 +3020,12 @@ async function loadPwCap(){const el=$('pwcaps');if(!el)return;
    el.innerHTML='已检测到这台服务器的登录保护（'+esc(c.loginHow)+'）。'
     +'<b>这一页操作的是计分板 objectives「login」+ /trigger login（4-10 位纯数字）</b>。';
    const p=$('pwp');if(p){p.placeholder='数字密码（留空=随机6位）';p.maxLength=10;}
+   if(rEl)rEl.innerHTML=PWDEF_RULE;if(hEl)hEl.innerHTML=PWDEF_HELP;
   }else{
    el.innerHTML='<b style="color:var(--warn)">没在这台服务器上检测到登录保护。</b>'+esc(c.loginHow||'')
     +' 下面的按钮都走 /scoreboard 与 /trigger，没有对应数据包/模组时服务端不会认。';
    const p=$('pwp');if(p){p.placeholder='数字密码（留空=随机6位）';p.maxLength=10;}
+   if(rEl)rEl.innerHTML=PWDEF_RULE;if(hEl)hEl.innerHTML=PWDEF_HELP;
   }
  }catch(e){el.style.display='';el.textContent='读不到服务端状态，无法确认这一页是否适用：'+e.message;}}
 async function pwAct(a){try{const b={action:a};if(a!=='check'){b.name=$('pwn').value.trim();b.pw=$('pwp').value.trim();}
@@ -4105,9 +4122,9 @@ async function loadMarketStatus(){
   const r=await api('/api/modmarket/status');
   const cf=r.curseforge||{};
   if(hint)hint.textContent=src==='curseforge'
-   ?(cf.configured?(cf.ok?'CurseForge key 可用':('CurseForge key 被拒/'+esc(cf.status||cf.error||'?'))):'CurseForge 未配置 API key（见下方说明）')
+   ?(cf.configured?(cf.ok?'CurseForge key 可用':('CurseForge key 被拒/'+(cf.status||cf.error||'?'))):'CurseForge 未配置 API key（见下方说明）')
    :'Modrinth 免 key';
-  if($('mcfnote'))$('mcfnote').textContent=cf.configured?(cf.ok?'已配置且校验通过':('已配置，但请求失败：'+esc(cf.error||cf.status||''))):'未配置';
+  if($('mcfnote'))$('mcfnote').textContent=cf.configured?(cf.ok?'已配置且校验通过':('已配置，但请求失败：'+(cf.error||cf.status||''))):'未配置';
  }catch(e){if(hint)hint.textContent='读不到外部源状态：'+e.message;}
 }
 async function saveMarketKey(){
@@ -4139,10 +4156,12 @@ function renderMarket(r){
 async function marketStage(source,projectId,auto){
  const row=MARKET_ITEMS.find(x=>(x.projectId||x.id||x.project_id)===projectId)||{};
  const label=row.title||projectId;
+ // 搜索页选了「插件」时，行上的 projectType 决定按插件解析版本/加载器；以前这里没带 kind，后端一律当 mod。
+ const kind=row.projectType==='plugin'?'plugin':'mod';
  if(auto&&!confirm('从 '+source+' 取回「'+label+'」并直接安装？\n\n会先做加载器/版本/依赖/同名检查；有阻止项时不会硬装，会留在暂存区让你看。'))return;
  $('mstat').textContent='正在取回…';
  try{
-  const r=await post('/api/modmarket/stage',{source,projectId,auto:auto===true});
+  const r=await post('/api/modmarket/stage',{source,projectId,auto:auto===true,kind});
   if(r.ok){
    toast(r.note||((auto?'已安装':'已取回')+'：'+label),'ok');
    await loadMods();

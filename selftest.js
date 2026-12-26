@@ -2916,6 +2916,25 @@ process.on('unhandledRejection', crash);
       && /一个都没删掉/.test(page.text),
     '清理块 ' + clBlock.length + ' 字符 · 有 500 分支 ' + (/清理没跑成/.test(clBlock) ? '是' : '否')
       + ' · 吞异常的 catch ' + (/catch \(e\) \{\}/.test(clBlock) ? '还在' : '没有') + ' · 界面会说' + (/一个都没删掉/.test(page.text) ? '是' : '否'));
+  ok('日志清理只收普通文件并逐条容错（xxx.log 目录/符号链接不会让整次清理 500）',
+    /readdirSync\(d, \{ withFileTypes: true \}\)/.test(clBlock) && /lstatSync\(path\.join\(d, f\)\)/.test(clBlock)
+      && /st\.isFile\(\)/.test(clBlock) && /code === 'ENOENT'/.test(clBlock),
+    'readdirSync withFileTypes + lstatSync.isFile + 缺目录不报 500');
+  const xpBad = await req({ path: '/api/playerop', method: 'POST', headers: A }, { op: 'xp', target: 'zz_nop', v: '1.5' });
+  const xpZero = await req({ path: '/api/playerop', method: 'POST', headers: A }, { op: 'xp', target: 'zz_nop', v: '0' });
+  const tpBadDim = await req({ path: '/api/tp', method: 'POST', headers: A }, { mode: 'xyz', target: 'zz_nop', x: 0, y: 64, z: 0, dim: 'Bad Dim' });
+  ok('玩家操作加经验值只收 1~100000 整数、传送拒绝不合法的维度名（都在服务端先拦，不把失败当已执行）',
+    xpBad.status === 400 && /整数/.test(String((jsonOf(xpBad) || {}).error || '')) &&
+      xpZero.status === 400 && tpBadDim.status === 400 && /维度名不合法/.test(String((jsonOf(tpBadDim) || {}).error || '')) &&
+      /const ok = !OP_FAIL_RE\.test\(out\)/.test(src) && /r\.ok!==false/.test(page.text),
+    'xp 1.5→' + xpBad.status + ' · xp 0→' + xpZero.status + ' · 坏维度→' + tpBadDim.status);
+  ok('模组市场取回保留插件类型；Hyper 文案切回旧保护会复位；读坐标能认模组维度',
+    /const kind=row\.projectType==='plugin'\?'plugin':'mod'/.test(page.text) &&
+      /post\('\/api\/modmarket\/stage',\{source,projectId,auto:auto===true,kind\}\)/.test(page.text) &&
+      /PWDEF_RULE/.test(page.text) && /PWDEF_HELP/.test(page.text) &&
+      src.includes('^[a-z0-9_.-]+:[a-z0-9_:.') &&
+      /sel\.value=''/.test(page.text),
+    'marketStage 带 kind · 密码说明有原始文案复位 · 维度解析与校验支持模组命名空间');
 
   // ---------- 3.0.0：这一轮是在真实浏览器里一屏一屏点出来的，下面每条都对应当初肉眼看到的一个错 ----------
   // ① 凭印象写的变量名。驾驶舱状态带一处就连环踩了三个：M / COUNTS / FBINFO 都不存在，
@@ -4715,6 +4734,23 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         hc18off.enabled === false && hc18off.requireProxy === false,
       JSON.stringify({ hc18, hc18off }));
   } catch (e) { ok('HAProxyCompat 状态读取真配置：enabled / require_proxy_protocol / trusted_proxies / log_connections / kick_message 都能解析，BOM 与制表符不影响结果', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm18b = require('vm');
+    const cx18b = vm18b.createContext({});
+    vm18b.runInContext(grab5(src, 'parseHaproxyCompatConfigText') + '\n' + grab5(src, 'propBool') + '\n' + grab5(src, 'keyType'), cx18b);
+    const hcMulti = cx18b.parseHaproxyCompatConfigText('[general]\nenabled = true\ntrusted_proxies = [\n  "127.0.0.1/32", # 本机\n  "::1/128",\n]\nkick_message = "OK"\n');
+    ok('HAProxyCompat 的 trusted_proxies 写成多行 TOML 数组时也能读全（不能误报成信任列表为空）',
+      hcMulti.enabled === true && hcMulti.trustedProxies.join(',') === '127.0.0.1/32,::1/128' && hcMulti.kickMessage === 'OK',
+      JSON.stringify(hcMulti.trustedProxies));
+    ok('server.properties 布尔值大小写不敏感、缺省 online-mode 按 true，配置编辑器仍识别为布尔',
+      cx18b.propBool({ 'online-mode': 'TRUE' }, 'online-mode', true) === true &&
+      cx18b.propBool({ 'online-mode': 'False' }, 'online-mode', true) === false &&
+      cx18b.propBool({}, 'online-mode', true) === true && cx18b.propBool({}, 'white-list') === false &&
+      cx18b.keyType('x', 'TRUE') === 'bool' && cx18b.keyType('x', 'False') === 'bool' &&
+      /onlineMode: propBool\(p, 'online-mode', true\)/.test(src) && /if \(propBool\(p, 'online-mode', true\)\)/.test(src) &&
+      !/p\['online-mode'\] === 'true'/.test(src) && !/p\['white-list'\] !== 'true'/.test(src),
+      'TRUE/False/缺省 与 audit/status 判断一致');
+  } catch (e) { ok('HAProxyCompat 的 trusted_proxies 写成多行 TOML 数组时也能读全（不能误报成信任列表为空）', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
   try {
     const ZL18 = require('./zip-lite.js');
     const clsPath = 'xyz/atmerek/haproxycompat/neoforge/HAProxyCompatNeoForge.class';

@@ -1690,12 +1690,38 @@ function parseHaproxyCompatConfigText(text) {
     }
     return out.trim();
   };
+  // TOML 数组常被写成多行（每项一行、末尾逗号），以前只按单行解析，会误判成"信任列表为空"。
+  const arrayClosed = s => {
+    let depth = 0, quote = '', esc = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (esc) { esc = false; continue; }
+      if (quote) {
+        if (ch === '\\' && quote === '"') { esc = true; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '[') depth++;
+      else if (ch === ']') { depth--; if (depth <= 0) return true; }
+    }
+    return false;
+  };
+  let pending = '';
   for (const line of String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t || t[0] === '#' || t[0] === '[') continue;
+    let t = stripComment(line);
+    if (!t) continue;
+    if (pending) {
+      pending += ' ' + t;
+      if (!arrayClosed(pending)) continue;
+      t = pending; pending = '';
+    }
+    if (t[0] === '[') continue;
     const m = t.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
     if (!m) continue;
-    const k = m[1].toLowerCase(), v = parseVal(stripComment(m[2]));
+    const rawV = m[2].trim();
+    if (rawV.startsWith('[') && !arrayClosed(rawV)) { pending = t; continue; }
+    const k = m[1].toLowerCase(), v = parseVal(rawV);
     if (k === 'enabled') { out.enabled = v === true; out.found.enabled = true; }
     else if (k === 'require_proxy_protocol') { out.requireProxy = v === true; out.found.requireProxy = true; }
     else if (k === 'trusted_proxies') { out.trustedProxies = Array.isArray(v) ? v.map(String) : []; out.found.trustedProxies = true; }
@@ -3047,6 +3073,8 @@ async function jobTick() {
 // err 字段是空的 —— 只判 `!err` 就会把一次没发出去的发放显示成"已发放"（台账里就有这种行）。
 // 发放响应(/api/give)和台账(/api/givens)都读这一份，别在两处各写一遍正则慢慢走样。
 const GV_FAIL_RE = /no player was found|not found|unknown|incorrect|nothing cleared|no matches/i;
+// 玩家操作/传送专用的失败判定：不用裸 unknown/not found，避免把玩家名里带 Unknown 的成功回文误判成失败。
+const OP_FAIL_RE = /no player was found|no entity was found|unknown or incomplete command|unknown (?:item|dimension|game mode|effect|objective|scoreboard objective)|incorrect argument|nothing was cleared|no matches|does not exist|must be a player|only one entity is allowed|invalid (?:integer|position|coordinate|selector|count)|could not|can't find|failed to|no targets matched/i;
 function newJob(o) {
   const t = hhmm(o.at);
   // 原来 kind 认不出来就悄悄当 daily 建：脚本发 kind:'weekly' 会在服务器里留下一个"每天 04:30"的真任务，
@@ -7098,10 +7126,15 @@ function dollLeftovers(u) {
 // 只能是模组另发 UUID 的假人（真人不管是破解还是正版，在这台服上拿到的都是 v3）。
 // 有了这条，以前测试攒下来的一堆假人（档案早没了、面板也没记过）才还有办法认出来并清掉。
 // **只对离线服成立**：正版服上每个真人都是 v4，照这条会把所有正版玩家当假人（purgeAll 会真删档）。
+// server.properties 的布尔值跟原版一致，不区分大小写；键不存在时才用默认值（online-mode 缺省为 true）。
+function propBool(p, key, def) {
+  const raw = p ? p[key] : undefined;
+  const s = raw === undefined || raw === null ? (def ? 'true' : 'false') : String(raw);
+  return s.trim().toLowerCase() === 'true';
+}
 function serverOfflineMode() {
-  const p = readProps();
   // server.properties 没写 online-mode 时服务端默认 true；只有显式 false 才是离线服。
-  return String(p['online-mode'] === undefined ? 'true' : p['online-mode']).trim().toLowerCase() === 'false';
+  return !propBool(readProps(), 'online-mode', true);
 }
 function cacheDollMap() {
   const out = Object.create(null);   // 名字来自 usercache/usernamecache，可能是 __proto__，普通对象会让赋值静默丢失并让查表拿到 Object.prototype
@@ -7425,7 +7458,7 @@ const KEYMETA = {
   'management-server-tls-keystore': ['内置 HTTP 密钥库', 1], 'management-server-tls-keystore-password': ['内置 HTTP 密钥库密码', 1]
 };
 function keyType(k, v) {
-  if (v === 'true' || v === 'false') return 'bool';
+  if (/^(true|false)$/i.test(String(v == null ? '' : v))) return 'bool';
   if (/^\d+$/.test(v)) return 'num';
   if (k === 'difficulty') return 'sel:peaceful,easy,normal,hard';
   if (k === 'gamemode' || k === 'force-gamemode') return 'sel:survival,creative,adventure,spectator';
@@ -7444,7 +7477,7 @@ function securityChecks() {
   const overSn = snapReposOver(reposSn, 6);
   const snTotal = reposSn.reduce((n, r) => n + ((r && r.refs) || []).length, 0);
 
-  if (p['white-list'] !== 'true')
+  if (!propBool(p, 'white-list'))
     add('high', '白名单未开启', '任何知道地址的人都能连上（进服后还有登录密码挡，但少一道闸）。',
       // 不给一键 patch：白名单开了但名单是空的会把包括你在内的所有人关在外面，必须手动先加名字
       '先去「封禁与名单」页把自己加进白名单，再去「设置」页把 white-list 改成 true', null, true);
@@ -7457,7 +7490,7 @@ function securityChecks() {
   if ((p['rcon.password'] || '').length < 12)
     add('high', 'RCON 密码太短（' + (p['rcon.password'] || '').length + ' 位）', 'RCON 能执行包括 op/give/stop 在内的一切指令。',
       '轮换 RCON 密码（专用按钮，见本页顶部）', null, true);
-  if (p['prevent-proxy-connections'] === 'true')
+  if (propBool(p, 'prevent-proxy-connections'))
     add('high', 'prevent-proxy-connections 是开的', '它会拒绝经过代理的连接 —— 你用内网穿透，开了这个朋友会连不上。',
       '关闭它', { 'prevent-proxy-connections': 'false' }, true);
   try {
@@ -7471,24 +7504,24 @@ function securityChecks() {
     else if (ri.enabled)
       add('info', '真实 IP 转发已启用', ri.method + '：' + ri.reason, '', null, false);
   } catch (e) {}
-  if (p['online-mode'] === 'true')
+  if (propBool(p, 'online-mode', true))
     add('info', '正版验证是开的', '破解版客户端进不来。', '不用改：保持开启最安全；只有明确要开离线服时才需要关掉', null, false);
   else
     add('mid', '正版验证已关闭（破解可进）', '身份完全靠名字，登录密码是唯一防线。', '确认每个 op 名都已注册密码', null, false);
-  if (p['enforce-secure-profile'] === 'true')
+  if (propBool(p, 'enforce-secure-profile'))
     add('mid', 'enforce-secure-profile 为 true', '破解客户端无法向 Mojang 签名聊天，可能连不上或聊天被丢。',
       '关闭它', { 'enforce-secure-profile': 'false' }, true);
   if (ops.length > 1)
     add('mid', '管理员名有 ' + ops.length + ' 个：' + ops.join('、'), '离线模式下每个 op 名都是一个要冒名保护的目标。', '', null, false);
-  if (p['enable-query'] === 'true')
+  if (propBool(p, 'enable-query'))
     add('high', 'query 协议开着', '它和语音模组抢同一个 UDP 25565，会让服务端起不来；穿透也只转发一个端口。',
       '关闭 enable-query', { 'enable-query': 'false' }, true);
-  if (p['management-server-enabled'] === 'true')
+  if (propBool(p, 'management-server-enabled'))
     add('high', '内置 HTTP 管理接口开着', '26.3 新加的远程管理口，开着等于多一个能被爆破的入口。',
       '关掉它', { 'management-server-enabled': 'false' }, true);
-  if (p['white-list'] === 'true' && !json(path.join(SERVER_DIR, 'whitelist.json'), []).length)
+  if (propBool(p, 'white-list') && !json(path.join(SERVER_DIR, 'whitelist.json'), []).length)
     add('high', '白名单开了但名单是空的', '包括你自己在内谁都进不来。先把自己加进「封禁与名单」页再开 white-list。', '', null, false);
-  if (p['allow-flight'] === 'true')
+  if (propBool(p, 'allow-flight'))
     add('low', 'allow-flight 为 true', '等于放行飞行类作弊。', '关闭飞行', { 'allow-flight': 'false' }, false);
   if (+p['spawn-protection'] === 0)
     add('low', '出生点保护为 0', '任何人都能改出生点附近地形。', '设为 16', { 'spawn-protection': '16' }, false);
@@ -7606,7 +7639,7 @@ function securityChecks() {
   if (M.java && M.workingSetMB > 7200) add('mid', 'java 占用 ' + M.workingSetMB + ' MB 接近 8G 上限', '堆上限是 8G，长期顶满会频繁 GC 卡顿。', '考虑提高 -Xmx 或减模组', null, false);
 
   // ---- 这一批是公开服的实际攻击面，值都能一键改 ----
-  if (p['hide-online-players'] !== 'true')
+  if (!propBool(p, 'hide-online-players'))
     add('low', '在线名单对外可见', '连上服务器的人（包括没登录的）能直接列出全部玩家名，等于把要冒名的目标清单送出去。',
       '隐藏在线名单', { 'hide-online-players': 'true' }, false);
   if (+p['player-idle-timeout'] === 0)
@@ -7619,17 +7652,17 @@ function securityChecks() {
   if (+p['rate-limit'] === 0)
     add('mid', 'rate-limit = 0（不限发包速率）', '任何客户端都能用超高速数据包打满上行，内网穿透的带宽本来就小。',
       '设成 5000', { 'rate-limit': '5000' }, true);
-  if (p['broadcast-rcon-to-ops'] === 'true')
+  if (propBool(p, 'broadcast-rcon-to-ops'))
     add('mid', 'RCON 输出会广播给管理员', '面板的每条指令结果都会推给所有 op，别人能看到你在做什么。',
       '关掉', { 'broadcast-rcon-to-ops': 'false' }, false);
-  if (p['accepts-transfers'] === 'true')
+  if (propBool(p, 'accepts-transfers'))
     add('low', 'accepts-transfers 开着', '允许别的服务器把世界转发进来，等于多一个写入存档的入口。',
       '关掉', { 'accepts-transfers': 'false' }, true);
   // ---- 再补一批真实攻击面/数据风险，全部能用一键改（值都是本机能实测的） ----
-  if (p['log-ips'] === 'false')
+  if (p['log-ips'] !== undefined && !propBool(p, 'log-ips', true))
     add('mid', 'log-ips 已关闭', '服务端不再记录玩家 IP，于是 banned-ips.json 永远是空的 —— 「封 IP」这条手段整体失效。',
       '恢复记录 IP', { 'log-ips': 'true' }, true);
-  if (p['enable-jmx-monitoring'] === 'true')
+  if (propBool(p, 'enable-jmx-monitoring'))
     add('mid', 'JMX 监控开着', 'JMX 端口没有默认鉴权，同网段机器可以直接调 MBean（等于另一个管理入口）。',
       '关掉 JMX', { 'enable-jmx-monitoring': 'false' }, true);
   if (String(p['rcon.port'] || '25575') === String(p['server-port'] || '25565'))
@@ -7642,11 +7675,11 @@ function securityChecks() {
     add('mid', 'MOTD 里出现了管理员名字：' + leakName.join('、'),
       'MOTD 是公开的（服务器列表、ping 都能拿到），写上去等于把要冒名的目标告诉所有人。',
       '改成中性介绍', { 'motd': 'NeoForge 26.3 服' }, false);
-  if (p['sync-chunk-writes'] === 'false')
+  if (p['sync-chunk-writes'] !== undefined && !propBool(p, 'sync-chunk-writes', true))
     add('info', 'sync-chunk-writes=false（异步写盘）', '存档写入更快，但突然断电时区块损坏的概率更高 —— 你这份世界只有一份，建议配合定时 tar.gz。', '', null, false);
-  if (p['enable-status'] === 'false')
+  if (p['enable-status'] !== undefined && !propBool(p, 'enable-status', true))
     add('info', '服务器列表 ping 已关闭', '公网列表里看不到你，朋友只能手输地址 —— 穿透场景下这通常正是你要的。', '', null, false);
-  if (p['require-resource-pack'] === 'true' && !String(p['resource-pack'] || '').trim())
+  if (propBool(p, 'require-resource-pack') && !String(p['resource-pack'] || '').trim())
     add('mid', '要求资源包但地址是空的', '客户端拿不到资源包会直接连不上。', '关掉强制资源包', { 'require-resource-pack': 'false' }, false);
   // 面板自身状态也进体检：出问题要能自己说出来
   const pend = json(RSTATE_F, null);
@@ -8992,8 +9025,8 @@ const server = http.createServer(async (req, res) => {
         // rconConfigured 是"这个面板自己的 server.properties 开了 RCON 吗"——与"端口有没有人听"分开说，
         // 干净安装指空目录时前者是 false（哪怕本机别的服占着 25575），界面与自检据此判"没有内容可验"。
         rconPortOpen: listenAddrs().rcon !== null, rconConfigured: rconConfigured(), rcon: rcon.stats,
-        maxPlayers, onlineMode: p['online-mode'] === 'true',
-        whitelistOn: p['white-list'] === 'true', port: gamePort,
+        maxPlayers, onlineMode: propBool(p, 'online-mode', true),
+        whitelistOn: propBool(p, 'white-list'), port: gamePort,
         worldSizeMB: ws.worldMB,
         worldTotalMB: ws.worldTotalMB,
         modCount: ws.modCount, clientModCount: ws.clientModCount,
@@ -9871,13 +9904,15 @@ WantedBy=multi-user.target
         // "function Object()..." 拼进 RCON 指令（和 /api/ban 那次同类）。
         let full = hasOwn(alias, d) ? alias[d] : '';
         if (!full) {
-          if (!/^minecraft:[a-z0-9_:.]+$/.test(d)) return send(400, { error: '维度名不合法' });
+          if (!/^[a-z0-9_.-]+:[a-z0-9_:.\/-]+$/.test(d)) return send(400, { error: '维度名不合法' });
           full = d;
         }
         cmd = 'execute in ' + full + ' run ' + cmd;
       }
       audit('panel', cmd);
-      return send(200, { cmd, out: (await rcon.cmd(cmd)).trim() || '已执行' });
+      const out = (await rcon.cmd(cmd)).trim();
+      const ok = !OP_FAIL_RE.test(out);
+      return send(200, { cmd, ok, out: out || '已执行' });
     }
 
     // ---------- 玩家操作 ----------
@@ -9888,7 +9923,13 @@ WantedBy=multi-user.target
       if (b.op === 'gamemode') { const g = ['survival', 'creative', 'adventure', 'spectator'].includes(b.v) ? b.v : null; if (!g) return send(400, { error: '模式不合法' }); cmd = 'gamemode ' + g + ' ' + t; }
       else if (b.op === 'heal') cmd = 'effect give ' + t + ' minecraft:instant_health 1 4 true';
       else if (b.op === 'feed') cmd = 'effect give ' + t + ' minecraft:saturation 1 4 true';
-      else if (b.op === 'xp') { const n = num(b.v, '经验值'); cmd = 'xp add ' + t + ' ' + n + ' points'; }
+      else if (b.op === 'xp') {
+        const xs = String(b.v == null ? '' : b.v).trim();
+        if (!/^\d{1,6}$/.test(xs)) return send(400, { error: '经验值要是 1~100000 的整数（原版 /xp add 不收小数）' });
+        const n = parseInt(xs, 10);
+        if (n < 1 || n > 100000) return send(400, { error: '经验值要在 1~100000 之间' });
+        cmd = 'xp add ' + t + ' ' + n + ' points';
+      }
       else if (b.op === 'kill') cmd = 'kill ' + t;
       else if (b.op === 'give') {
         // 和 /api/give 同一套口径：以前这里允许 a:b:c、数量也不封顶，等于从"在线玩家"页能绕过发放页的限制
@@ -9903,7 +9944,9 @@ WantedBy=multi-user.target
       else if (b.op === 'effect') cmd = 'effect clear ' + t;
       if (!cmd) return send(400, { error: '未知操作' });
       audit('panel', cmd);
-      return send(200, { cmd, out: (await rcon.cmd(cmd)).trim() || '已执行' });
+      const out = (await rcon.cmd(cmd)).trim();
+      const ok = !OP_FAIL_RE.test(out);
+      return send(200, { cmd, ok, out: out || '已执行' });
     }
 
     // ---------- 封禁 ----------
@@ -10642,8 +10685,19 @@ WantedBy=multi-user.target
       let doomed = [], files = 0, err = '';
       try {
         const d = path.join(SERVER_DIR, 'logs');
-        const list = fs.readdirSync(d).filter(f => f !== 'latest.log' && f !== 'debug.log' && /\.log$|\.gz$/.test(f))
-          .map(f => ({ f, t: fs.statSync(path.join(d, f)).mtimeMs, bytes: fs.statSync(path.join(d, f)).size })).sort((a, b2) => b2.t - a.t);
+        // 只收普通文件：名为 xxx.log 的目录、失效/指向别处的符号链接都不能算进清理列表，
+        // 否则一次 stat 失败会把整次清理打成 500（或把目录当文件去 unlink）。
+        const list = [];
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const f = e.name, low = f.toLowerCase();
+          if (low === 'latest.log' || low === 'debug.log' || !/(?:\.log|\.gz)$/i.test(f)) continue;
+          try {
+            const st = fs.lstatSync(path.join(d, f));
+            if (!st.isFile()) continue;
+            list.push({ f, t: st.mtimeMs, bytes: st.size });
+          } catch (e2) {}
+        }
+        list.sort((a, b2) => b2.t - a.t);
         files = list.length;
         doomed = list.slice(5);
         // 和面板里其它删东西的入口一样：先给预览，确认了才动手（以前是点一下就删，连"要删哪些"都不看）
@@ -10654,6 +10708,7 @@ WantedBy=multi-user.target
       } catch (e) {
         // 这条以前是整个块套一个 catch(e){}：日志目录读不到 / 文件被占用时，接口照样回 {removed:0,files:[]}，
         // 界面显示"清理完成"。一个把失败说成成功的清理按钮比没有这个按钮更糟。
+        if (e && e.code === 'ENOENT') return send(200, { removed: 0, files: [], failed: '', note: '还没有 logs 目录：服务端还没启动过，没有日志可清。' });
         return send(500, { error: '清理没跑成：' + e.message });
       }
       if (gone.length) audit('panel', '清理旧日志 ' + gone.length + ' 个（' + gone.slice(0, 6).join('、') + (gone.length > 6 ? '…' : '') + '）'
