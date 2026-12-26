@@ -7047,6 +7047,49 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     ok('页面静态 HTML 的元素 id 不重复（重复会让 $() 取到别的输入框）', dupIds.length === 0,
       dupIds.length ? '重复：' + dupIds.join('、') : '静态 id ' + ids.length + ' 个，无重复');
   }
+  {
+    let nOk = false, nDetail = '';
+    try {
+      const nm = ('zznt' + process.pid).slice(0, 16);
+      const g0 = await req({ path: '/api/notes', headers: A });
+      const j0 = jsonOf(g0) || {};
+      const badName = await req({ method: 'POST', path: '/api/notes', headers: A }, { name: '../x', note: 'x' });
+      const badEmpty = await req({ method: 'POST', path: '/api/notes', headers: A }, { name: nm, note: '   ', tags: [] });
+      const badTags = await req({ method: 'POST', path: '/api/notes', headers: A }, { name: nm, note: 'x', tags: 'abc' });
+      const badLong = await req({ method: 'POST', path: '/api/notes', headers: A }, { name: nm, note: 'x'.repeat(301) });
+      const sv = await req({ method: 'POST', path: '/api/notes', headers: A }, { name: nm, note: '第一行\n第二行', tags: ['朋友', '建筑党'] });
+      const sj = jsonOf(sv) || {};
+      const saved = (sj.notes || []).find(x => String(x.key).toLowerCase() === nm.toLowerCase());
+      const up = await req({ method: 'POST', path: '/api/notes', headers: A },
+        { name: nm.toUpperCase(), note: '更新后的备注', tags: ['朋友', '朋友', '测试'] });
+      const uj = jsonOf(up) || {};
+      const saved2 = (uj.notes || []).filter(x => String(x.key).toLowerCase() === nm.toLowerCase());
+      const g1 = jsonOf(await req({ path: '/api/notes', headers: A })) || {};
+      const del = await req({ method: 'POST', path: '/api/notes', headers: A }, { action: 'delete', name: nm });
+      const dj = jsonOf(del) || {};
+      const delAgain = await req({ method: 'POST', path: '/api/notes', headers: A }, { action: 'delete', name: nm });
+      const gone = !(dj.notes || []).some(x => String(x.key).toLowerCase() === nm.toLowerCase());
+      nOk = g0.status === 200 && Array.isArray(j0.notes) && typeof j0.bad === 'boolean' &&
+        badName.status === 400 && badEmpty.status === 400 && badTags.status === 400 && badLong.status === 400 &&
+        sv.status === 200 && saved && saved.note === '第一行\n第二行' && saved.tags.length === 2 &&
+        up.status === 200 && saved2.length === 1 && saved2[0].name === nm.toUpperCase() && saved2[0].tags.length === 2 &&
+        (g1.notes || []).some(x => String(x.key).toLowerCase() === nm.toLowerCase()) &&
+        del.status === 200 && gone && delAgain.status === 404;
+      nDetail = 'GET=' + g0.status + ' list=' + Array.isArray(j0.notes) + ' 无效=' +
+        [badName.status, badEmpty.status, badTags.status, badLong.status].join('/') +
+        ' 保存=' + sv.status + '/' + (saved ? saved.tags.length : '-') + ' 更新=' + up.status + '/' + saved2.length +
+        ' 删除=' + del.status + '/' + gone + ' 重删=' + delAgain.status;
+    } catch (e) { nDetail = '抛错 ' + e.message; }
+    ok('玩家备注接口：保存/大小写合并更新/标签去重/删除；非法名字、空内容、非数组标签、超长备注都会被 400 拦住', nOk, nDetail);
+  }
+  ok('玩家备注界面接线完整：身份页入口、编辑/删除/清空表单、玩家档案显示与写备注跳转',
+    page.text.includes('id="ntname"') && page.text.includes('id="nttags"') && page.text.includes('id="ntnote"') &&
+      page.text.includes('id="noteslist"') && page.text.includes('onclick="saveNote()"') && page.text.includes('onclick="clearNoteForm()"') &&
+      page.text.includes('async function loadNotes(') && page.text.includes('async function saveNote(') &&
+      page.text.includes('function noteEdit(') && page.text.includes('async function noteDel(') && page.text.includes('function goNote(') &&
+      page.text.includes('who:()=>{loadIdentity();loadNotes();}') && page.text.includes('await loadNotes(true);') &&
+      page.text.includes('玩家备注：') && page.text.includes('jslit(n)') && page.text.includes('jslit(x.name)'),
+    '身份页备注卡 + loadNotes/saveNote/noteEdit/noteDel/clearNoteForm/goNote + LOADERS.who + 玩家档案显示');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

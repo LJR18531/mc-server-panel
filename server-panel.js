@@ -8073,7 +8073,7 @@ function assetLimited(ip) {
   arr.push(now);
   return false;
 }
-const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
+const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/notes': 40, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
   '/api/servers': 20, '/api/setup/rcon': 5, '/api/setup/scan': 10, '/api/rcon/plugin': 3, '/api/runtime': 20, '/api/realip/enable': 5, '/api/realip/mod': 3,
   '/api/modmarket/stage': 6, '/api/modmarket/key': 10, '/api/crash/analyze': 30, '/api/mod/updates/apply': 4,
   '/api/pq/create': 3, '/api/pq/unlock': 6, '/api/pq/lock': 20, '/api/pq/rotate-token': 3, '/api/pq/backup/encrypt': 4,
@@ -8750,6 +8750,44 @@ function listConfigEntries() {
   }
   return out.sort((a, b) => a.rel.localeCompare(b.rel));
 }
+// ==================== 玩家备注（只存在面板里，不进存档） ====================
+const NOTES_F = path.join(__dirname, 'player-notes.json');
+let PLAYER_NOTES = Object.create(null);
+const PNOTE_RESERVED = new Set(['__proto__', 'constructor', 'prototype']);
+function loadPlayerNotes() {
+  const raw = json(NOTES_F, {});
+  const out = Object.create(null);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const k of Object.keys(raw)) {
+      const v = raw[k];
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const name = safeName(v.name || k);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (PNOTE_RESERVED.has(key)) continue;
+      let note = '';
+      if (typeof v.note === 'string') note = v.note.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim().slice(0, 300);
+      const tags = [];
+      if (Array.isArray(v.tags)) for (const t of v.tags) {
+        if (typeof t !== 'string') continue;
+        const tt = t.trim();
+        if (!tt || tt.length > 12 || /[\x00-\x1f\x7f]/.test(tt) || tags.includes(tt)) continue;
+        tags.push(tt);
+        if (tags.length >= 5) break;
+      }
+      if (!note && !tags.length) continue;
+      out[key] = { name, note, tags, updatedAt: Number.isFinite(+v.updatedAt) && +v.updatedAt > 0 ? +v.updatedAt : 0 };
+    }
+  }
+  PLAYER_NOTES = out;
+}
+function listPlayerNotes() {
+  return Object.keys(PLAYER_NOTES).map(k => ({
+    key: k, name: PLAYER_NOTES[k].name, note: PLAYER_NOTES[k].note,
+    tags: PLAYER_NOTES[k].tags.slice(), updatedAt: PLAYER_NOTES[k].updatedAt
+  })).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.name.localeCompare(b.name));
+}
+loadPlayerNotes();
 function safeConfigPath(rel) {
   const r = String(rel || '');
   if (!r || r.includes('\0')) return null;
@@ -9896,6 +9934,62 @@ WantedBy=multi-user.target
     }
 
     // ---------- 身份 ----------
+    if (u.pathname === '/api/notes') {
+      if (req.method === 'GET') {
+        const bad = jsonIsBad(NOTES_F);
+        return send(200, {
+          notes: listPlayerNotes(), bad,
+          note: bad ? 'player-notes.json 读不出来，修改前先在面板目录里修好或删掉它。' : '备注保存在 panel/player-notes.json，不进游戏存档。'
+        });
+      }
+      if (req.method !== 'POST') return send(405, { error: 'POST only' });
+      const b = await readBody(req);
+      const nm = safeName(b.name);
+      if (!nm) return send(400, { error: '玩家名只能是 2-16 位字母、数字或下划线' });
+      const key = nm.toLowerCase();
+      if (PNOTE_RESERVED.has(key)) return send(400, { error: '这个保留键不能当玩家名' });
+      const act = b.action === undefined ? 'save' : String(b.action);
+      if (act === 'delete') {
+        if (!PLAYER_NOTES[key]) return send(404, { error: '找不到这个玩家的备注' });
+        const prev = PLAYER_NOTES[key];
+        delete PLAYER_NOTES[key];
+        if (!writeJsonSafe(NOTES_F, PLAYER_NOTES)) {
+          PLAYER_NOTES[key] = prev;
+          return send(500, { error: '删除没能写进 player-notes.json（文件读坏了或面板目录不可写），备注已恢复。' });
+        }
+        audit('panel', '删除玩家备注 ' + prev.name);
+        return send(200, { ok: true, notes: listPlayerNotes() });
+      }
+      if (act !== 'save') return send(400, { error: 'action 只认 save / delete' });
+      if (b.note !== undefined && typeof b.note !== 'string') return send(400, { error: '备注要是文本' });
+      const rawNote = String(b.note === undefined ? '' : b.note).replace(/\r\n?/g, '\n');
+      if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(rawNote)) return send(400, { error: '备注里不能有控制字符' });
+      const note = rawNote.trim();
+      if (note.length > 300) return send(400, { error: '备注最多 300 个字符' });
+      const tags = [];
+      if (b.tags !== undefined) {
+        if (!Array.isArray(b.tags)) return send(400, { error: 'tags 要是字符串数组' });
+        if (b.tags.length > 20) return send(400, { error: '标签太多（最多 5 个）' });
+        for (const rawTag of b.tags) {
+          if (typeof rawTag !== 'string') return send(400, { error: '标签必须是字符串' });
+          const t = rawTag.trim();
+          if (!t) continue;
+          if (t.length > 12) return send(400, { error: '单个标签最多 12 个字符' });
+          if (/[\x00-\x1f\x7f]/.test(t)) return send(400, { error: '标签里不能有换行或控制字符' });
+          if (!tags.includes(t)) tags.push(t);
+        }
+      }
+      if (tags.length > 5) return send(400, { error: '最多 5 个标签' });
+      if (!note && !tags.length) return send(400, { error: '备注和标签至少要填一项（要删除请点删除）' });
+      const prev = PLAYER_NOTES[key] ? Object.assign({}, PLAYER_NOTES[key]) : null;
+      PLAYER_NOTES[key] = { name: nm, note, tags, updatedAt: Date.now() };
+      if (!writeJsonSafe(NOTES_F, PLAYER_NOTES)) {
+        if (prev) PLAYER_NOTES[key] = prev; else delete PLAYER_NOTES[key];
+        return send(500, { error: '备注没能写进 player-notes.json（文件读坏了或面板目录不可写），已恢复原内容。' });
+      }
+      audit('panel', '保存玩家备注 ' + nm + (tags.length ? '（标签：' + tags.join('、') + '）' : ''));
+      return send(200, { ok: true, note: Object.assign({}, PLAYER_NOTES[key]), notes: listPlayerNotes() });
+    }
     if (u.pathname === '/api/identity') {
       const cache = json(path.join(SERVER_DIR, 'usercache.json'), []);
       const map = {}; for (const c of cache) map[String(c.uuid).toLowerCase()] = c.name;
