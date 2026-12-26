@@ -1332,14 +1332,14 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
    <button class="b" onclick="bot('mount')">骑乘</button>
    <button class="b" onclick="bot('unsneak')">站起来</button>
    <button class="b" onclick="bot('unsprint')">停疾跑</button></div>
-  <p class="hint">纯服务端功能，朋友不用装任何东西。生成时面板会自动 <code>tag &lt;假人&gt; remove login_unverified</code>，否则登录密码那个工作包每 tick 把没登录的假人丢回 <code>0 10000 0</code>，你怎么传送都挪不动。<b>要精确传到某个坐标</b>：用上面的「传送」，目标填假人名字；想让它自己走路就用方向键。<br>
+  <p class="hint">纯服务端功能，朋友不用装任何东西。生成时面板会自动解除登录保护（旧 login_pack 移除 <code>login_unverified</code>，Hyper Login 写入 <code>xhl_signed_in</code>/<code>xhl_logged_in</code> 并清掉锁定/弹窗标签），否则旧登录包每 tick 把没登录的假人丢回 <code>0 10000 0</code>，Hyper Login 也会一直弹登录键盘把假人卡住。<b>要精确传到某个坐标</b>：用上面的「传送」，目标填假人名字；想让它自己走路就用方向键。<br>
   <b style="color:var(--err)">别拿真玩家的名字当假人</b>（面板会直接拒绝）：实测假人会另发一个随机 UUID、不覆盖真人的 <code>players\data\*.dat</code>，但同名的两个角色会让 tp/op/kick/计分板分不清打到谁。<br>
   实测坑与结论（2026-10-10 用真上线的假人逐条测过）：<br>
 · <b>名字必须是 Mojang 上真实存在过的账号</b>。生成要两步网络：① 按名字查（查无此人 → 日志写 <code>Couldn't find profile with name: …</code>，静默不生成）② 拉签名档案 <code>sessionserver.mojang.com/…?unsigned=false</code>（这一步超时同样不生成）。<b>离线服也躲不掉</b>，「随便起个名、断网也能造」不成立。面板现在把日志里那句真原因原样贴出来。<br>
 · <b>生成是异步的</b>：实测从下发指令到 <code>Notch[local] logged in</code> 约 <b>3.4 秒</b>，所以面板最多轮询 12 秒才判失败（以前只等 1.5 秒，把成功的也报成没上线）。<br>
 · <b>方向键与手持都能实测生效</b>：<code>look up</code> 后 Rotation 的 pitch 变成 -90，<code>turn left</code> 把 yaw 从 270 转到 180，<code>hotbar 5</code> 把 SelectedItemSlot 改成 4。但 <b>hotbar 只收 1-8</b>（写 9 服务端回 <code>Invalid slot</code>，第 9 格用这条指令切不过去）。<br>
 · <code>dropStack</code> / <code>shadow</code> 服务端收下不报错，但<b>实测看不出效果</b>（当前格有 4 个圆石，发完 <code>dropStack</code> 背包里一样没少、地上也没掉出来），所以面板没给它们做按钮。<code>move up</code> 这类是 <code>Invalid command</code>，只有 forward/back/left/right。<br>
-· <b>假人占一个玩家名额</b>（上限 10）；<code>kick</code> 对它没用（早前实测踢了还在 <code>list</code> 里），要清掉用「移除」或 <code>player &lt;名&gt; kill</code>。生成时面板会自动 <code>tag … remove login_unverified</code> 并把它放到世界出生点 —— 这两步必须一起做。</p>
+· <b>假人占一个玩家名额</b>（上限 10）；<code>kick</code> 对它没用（早前实测踢了还在 <code>list</code> 里），要清掉用「移除」或 <code>player &lt;名&gt; kill</code>。生成时面板会自动解除登录保护并把它放到世界出生点 —— 这两步必须一起做。</p>
   <pre id="botout" style="display:none"></pre></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-pick"></use></svg> 站位向导（一步放好一个"会一直干活"的站桩假人）</h2>
   <div class="row">
@@ -1375,7 +1375,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <p class="hint">档案存在 <code>world\bot.rg.json</code>，是模组自己的格式（位置 / 朝向 / 维度 / 游戏模式 / 动作）—— <b>跟存档走，FastBack 也一起备份</b>。
   勾了「自动」的档案：面板每 60 秒看一次，人不在线上就重新拉起来；<b>服务器刚重启也走同一条</b>，这就是你要的「一直存在」。</p>
   <p class="hint"><b>三个实测出来的坑，面板都替你处理了</b>：
-  ① <code>bot load</code> 之后必须补「解登录锁 + tp 回档案坐标」，否则 login_pack 每 tick 把它甩回 <code>0 10000 0</code>，档案里存的位置根本站不住；
+  ① <code>bot load</code> 之后必须补「解除登录保护 + tp 回档案坐标」，否则旧 login_pack 会每 tick 把它甩回 <code>0 10000 0</code>，Hyper Login 也会弹登录键盘；不补的话档案里存的位置根本站不住；
   ② <code>bot add</code> 对<b>已有档案的名字不更新</b>（服务端回 “already save”，坐标还是老的），所以「更新站点」要先删再存 —— 按钮会先问你一句；
   ③ 建档那一刻假人要是还被登录锁吊着，存进去的就是 <code>0,10000,0</code> 那种天上坐标 —— 面板存完立刻回读校验，站不住会当场告诉你，并且不允许给这种档案设自动。<br>
 ④ <b>「撤回」不等于删除</b>：实测踢掉实体后，盘上的 <code>playersdata&lt;uuid&gt;.dat(+.dat_old)</code>、<code>advancements</code>、<code>stats</code> 和 <code>usernamecache</code> 条目<b>全都留着</b>，反复建删就是攒孤儿档案。所以列表里每行都写了「盘上残留 N 个文件」，按钮「彻底删除」= 踢实体 + 删站桩档案 + 删这些文件 + 从两个缓存里摘名字（先给你看要删哪些，确认才动手；只删面板亲眼见过它是假人的 UUID，<b>v3 离线真人 UUID 一律拒绝</b>）。</p>
@@ -1460,7 +1460,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <p class="hint" id="pwrule">密码只能是 4-10 位纯数字。<b>设置/查密码/生成随机</b>对离线玩家也有效；<b>强制重新注册</b>要求对方当前在线。
   「生成随机密码」会把密码显示出来<b>一次</b>，面板不留副本 —— 当场抄下来。</p>
   <p class="hint" id="pwcheckhint">「查名单/查密码」默认把密码打码：计分板里存的那个数<b>就是玩家登录密码本身</b>，这一屏很容易被截图或投屏出去。要看真的密码就勾上「明文显示」，这条操作会单独记进审计日志。</p>
-  <p class="hint" id="pwselfhelp">玩家自己的操作：注册和登录是同一条 —— 游戏聊天框输 <code>/trigger login set 数字密码</code>；改密码 <code>/trigger change_password set 新数字</code>。</p>
+  <p class="hint" id="pwselfhelp">玩家自己的操作：注册和登录是同一条 —— 旧 login_pack 在聊天框输 <code>/trigger login set 数字密码</code>（改密码 <code>/trigger change_password set 新数字</code>）；Hyper Login 用进服时弹出的屏幕键盘输入。</p>
   <pre id="pwout" style="display:none"></pre></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-info"></use></svg> 为什么必须有密码</h2>
   <p class="hint">服务器 <code>online-mode=false</code>，任何人都能把客户端名字改成 <code>Steve</code> 或 <code>Alex</code> 连进来。名字一旦对上 ops.json 里的记录，就直接拿到最高权限。密码是唯一拦截点，而 <code>function-permission-level=4</code> 保证这个机制不能被 <code>/function login:op</code> 绕过。</p></div></section>
@@ -2039,7 +2039,14 @@ let QCMD='';
 function paintQuick(){
   const s=LASTS||{}, w=WHO||{}, cmd=$('qcmd'), st=$('qstat'), lk=$('qlinks');
   if(cmd){
-    const lines=[
+    const loginKind=(s.caps&&s.caps.loginKind)||'';
+    const lines=loginKind==='hyper'?[
+      '# 进服后会弹出 Hyper Login 屏幕键盘（大写字母 A-Z、数字 0-9、下划线 _，4-24 位）',
+      '# 忘记密码：在面板「登录密码」页重置，或让管理员重新生成',
+'',
+      '# 脚本调用面板 API（令牌在本机 panel/panel.token）',
+      'curl -H "x-panel-token: $(cat panel/panel.token)" http://127.0.0.1:'+(w.port||8899)+'/api/status'
+    ]:[
       '# 进服后在聊天框输（注册与登录是同一条，数字密码 4-10 位）',
       '/trigger login set 你的数字密码',
 '',
@@ -2410,9 +2417,11 @@ $('quick').innerHTML=QUICK.map(q=>`<button class="b" onclick="runCmd('${jslit(q[
 // 预设指令按用途分三组；每颗按钮上都写着真正会发出去的那条指令（以前只写中文，点下去才知道发了什么）
 const CPRE=[['查询',[['在线人数','list'],['当前难度','difficulty'],['游戏时长','time query gametime'],['数据包','datapack list']]],
  ['存档',[['存盘','save-all'],['备份详情','backup info']]],
- ['名单',[['白名单','whitelist list'],['封禁列表','bans list players'],['已注册密码','scoreboard players list login_password']]]];
-$('cpre').innerHTML=CPRE.map(g=>'<div class="cx-g"><span class="cx-gl">'+esc(g[0])+'</span>'+g[1].map(c=>
-  `<button class="b sm cx-pb" onclick="$('cin').value='${jslit(c[1])}';runCmd()">${esc(c[0])}<code>${esc(c[1])}</code></button>`).join('')+'</div>').join('');
+ ['名单',[['白名单','whitelist list'],['封禁列表','bans list players'],['已注册密码','',"show('pw')"]]]];
+$('cpre').innerHTML=CPRE.map(g=>'<div class="cx-g"><span class="cx-gl">'+esc(g[0])+'</span>'+g[1].map(c=>{
+  const act=c[2]||`$('cin').value='${jslit(c[1])}';runCmd()`;
+  return `<button class="b sm cx-pb" onclick="${act}">${esc(c[0])}${c[1]?`<code>${esc(c[1])}</code>`:'<code>打开登录密码页</code>'}</button>`;
+}).join('')+'</div>').join('');
 
 // ---------- 指令（RCON 终端）----------
 // 每发一条就往终端里追加一条记录（时间 / 指令 / 耗时 / 回文），不再把上一条整块顶掉 ——
@@ -2696,7 +2705,7 @@ setNames(players.map(p=>p.name));
    <span class="hint">一次最多 10 人；确认框会把要发的每一条指令列给你看</span>
   </div>
   <table class="srt"><tr><th style="width:26px"><input type="checkbox" onchange="bulkAll(this)" title="全选 / 全不选"></th><th>名字</th><th>维度</th><th>坐标</th><th>血量</th><th>饱食</th><th>等级</th><th>模式</th><th>操作</th></tr>
- ${r.players.map(p=>`<tr><td><input type="checkbox" class="onSel" value="${esc(p.name)}" onchange="bulkCount()"></td><td><b>${esc(p.name)}</b>${p.op?' <span class="tag y" title="在 ops.json 里：进服就是管理员">OP</span>':''}${p.locked?' <span class="tag r" title="被 login_pack 锁在 0 10000 0，没登录">未登录</span>':''}${p.noSave?' <span class="tag y" title="players/data 里没有这个名字对应的离线存档。假人的 UUID 是随机的，所以多半是假人；也可能是刚进服还没落盘的真人">假人/无存档</span>':''}${p.error?' <span class="tag y">读不到：'+esc(p.error)+'</span>':''}</td><td class="mono">${esc((p.dim||'').slice(0,22))}</td><td class="mono">${esc(pos3(p.pos))}</td><td>${esc(p.hp)}</td><td>${esc(p.food)}</td><td>${esc(p.lvl)}</td><td>${gmSel(p)}</td>
+ ${r.players.map(p=>`<tr><td><input type="checkbox" class="onSel" value="${esc(p.name)}" onchange="bulkCount()"></td><td><b>${esc(p.name)}</b>${p.op?' <span class="tag y" title="在 ops.json 里：进服就是管理员">OP</span>':''}${p.locked?' <span class="tag r" title="登录未完成或被登录保护锁定（旧 login_pack 会固定在 0 10000 0）">未登录</span>':''}${p.noSave?' <span class="tag y" title="players/data 里没有这个名字对应的离线存档。假人的 UUID 是随机的，所以多半是假人；也可能是刚进服还没落盘的真人">假人/无存档</span>':''}${p.error?' <span class="tag y">读不到：'+esc(p.error)+'</span>':''}</td><td class="mono">${esc((p.dim||'').slice(0,22))}</td><td class="mono">${esc(pos3(p.pos))}</td><td>${esc(p.hp)}</td><td>${esc(p.food)}</td><td>${esc(p.lvl)}</td><td>${gmSel(p)}</td>
  <td style="max-width:340px">${btn('背包',"showInvOf('"+jslit(p.name)+"')")}
   ${btn('回血',"assist('heal','"+jslit(p.name)+"')","go")}
   ${btn('喂饱',"assist('feed','"+jslit(p.name)+"')","go")}
@@ -2999,15 +3008,17 @@ async function loadPwCap(){const el=$('pwcaps');if(!el)return;
   }else{
    el.innerHTML='<b style="color:var(--warn)">没在这台服务器上检测到登录保护。</b>'+esc(c.loginHow||'')
     +' 下面的按钮都走 /scoreboard 与 /trigger，没有对应数据包/模组时服务端不会认。';
+   const p=$('pwp');if(p){p.placeholder='数字密码（留空=随机6位）';p.maxLength=10;}
   }
  }catch(e){el.style.display='';el.textContent='读不到服务端状态，无法确认这一页是否适用：'+e.message;}}
 async function pwAct(a){try{const b={action:a};if(a!=='check'){b.name=$('pwn').value.trim();b.pw=$('pwp').value.trim();}
  if((a==='check'||a==='get')&&$('pwreveal').checked)b.reveal=true;
  const r=await post('/api/password',b);$('pwout').style.display='block';
  $('pwout').innerHTML=hl(r.out||'')+(r.note?'\n\n<b>'+esc(r.note)+'</b>':'');if(r.pw)toast(r.name+' 的新密码：'+r.pw,'ok');}catch(e){toast(e.message,'err');}}
-async function genPw(n){const hyper=!!(PWCAP&&PWCAP.loginKind==='hyper');
- if(!confirm('给 '+n+' 生成一个随机'+(hyper?' 10 位字母数字':' 6 位数字')+'登录密码？\n\n生成后密码只显示一次，请立即抄下来 —— 面板不会留副本，关掉页面就再也查不回来（只能重新生成）。\n\n如果 '+n+' 现在正在线，他需要重新登录一次。'))return;
+async function genPw(n){
+ if(!confirm('给 '+n+' 生成一个随机登录密码？\n\n生成后密码只显示一次，请立即抄下来 —— 面板不会留副本，关掉页面就再也查不回来（只能重新生成）。\n\n如果 '+n+' 现在正在线，他需要重新登录一次。'))return;
  try{const r=await post('/api/password',{action:'gen',name:n});
+  const hyper=r.backend==='hyper';
   alert(n+' 的登录密码：'+r.pw+(hyper?'\n\n进服后在登录屏幕键盘输入（只有大写字母、数字和下划线，没有小写字母）。':'\n\n进服后输：  /trigger login set '+r.pw));
   $('secbody').insertAdjacentHTML('afterbegin','<div class="lv high" style="border-left-color:var(--ok)"><b>'+esc(n)+' 的密码已设为 '+esc(r.pw)+'</b><p>只显示这一次，关掉页面就查不回来了。'+(hyper?'进服后用登录屏幕键盘输入（大写字母/数字/下划线）。':'进服后输 <code>/trigger login set '+esc(r.pw)+'</code>。')+'</p></div>');
   loadSec();}catch(e){toast(e.message,'err');}}
@@ -4565,7 +4576,6 @@ async function loadRealIp(){
    else h+='<div class="row"><span class="tag o">proxies.proxy-protocol 已开</span><button class="b sm" onclick="loadRealIp()">重新检查</button></div>';
   }else if(r.mode==='mod'){
    if((r.mods.installed||[]).length){
-    const files=r.mods.installed.map(x=>x.file||x.name||'').filter(Boolean).join('、');
     h+='<div class="row" style="flex-wrap:wrap"><span class="tag o">已装 '+esc(r.mods.installed.map(x=>x.name||x.file).join('、'))+'</span>'
       +(hc.needsPatch?'<span class="tag r">上游 jar 在 NeoForge 26.3 启动会崩</span>':'')
       +(hc.exists&&hc.enabled&&!hc.needsPatch?'<span class="tag o">配置已启用</span>':'')
@@ -4616,7 +4626,7 @@ async function loadRealIp(){
    '<span class="hint" style="margin:0">frps/frpc 都要支持 v2；本机直连会失效，这是 PROXY protocol 的正常代价。</span></div></div>';
   h+='<div class="scroll" style="margin-top:var(--sp-2)"><table class="srt"><tr><th>服务端</th><th>真实 IP 方法</th><th>面板能做到</th></tr>'+
    '<tr><td>Paper / Purpur / Folia / Leaf / Gale</td><td><code>proxies.proxy-protocol: true</code>（1.18.2+）</td><td>一键写 config/paper-global.yml</td></tr>'+
-   '<tr><td>NeoForge 26.1–26.3</td><td>HAProxyCompat 1.1.0（26.3 需把 COMMON 改成 STARTUP；FRP/nginx/HAProxy/Traefik）</td><td>一键从 Modrinth 装；26.3 自动修复后安装</td></tr>'+
+   '<tr><td>NeoForge 26.1–26.3</td><td>HAProxyCompat 1.1.x（26.3 需把 COMMON 改成 STARTUP；FRP/nginx/HAProxy/Traefik）</td><td>一键从 Modrinth 装；26.3 自动修复后安装</td></tr>'+
    '<tr><td>Fabric 26.x</td><td>HAProxyCompat / Proxy Protocol Support / PROXY protocol Wrapper</td><td>一键装匹配版本</td></tr>'+
    '<tr><td>Forge 1.20.1</td><td>NG HaProxy Support 1.0.0</td><td>一键装</td></tr>'+
    '<tr><td>Forge 1.20.1–1.21.9</td><td>ProperProxyProtocol（ARR，只给项目页）</td><td>手动下载后上传</td></tr>'+
@@ -4638,7 +4648,7 @@ async function realipEnable(target,btn){
 async function realipInstall(id,btn){
  const p=(REALIP&&REALIP.mods&&REALIP.mods.recommended)||{};
  if(!confirm('从 Modrinth 取回「'+(p.name||id)+'」并装进 mods/？\n\n装完要重启服务端；frp 必须发 PROXY v2，否则玩家会连不上。'
-  +(id==='haproxycompat'&&REALIP&&REALIP.kind==='neoforge'&&/^26\.3/.test(String(REALIP.mc||''))?'\n\nNeoForge 26.3 会自动把上游 1.1.0 的 COMMON 配置类型修复成 STARTUP 再安装。':'')))return;
+  +(id==='haproxycompat'&&REALIP&&REALIP.kind==='neoforge'&&/^26\.3/.test(String(REALIP.mc||''))?'\n\nNeoForge 26.3 会自动把上游 1.1.x 的 COMMON 配置类型修复成 STARTUP 再安装。':'')))return;
  if(btn)busyBtn(btn,'安装中…',true);
  try{const r=await post('/api/realip/mod',{id,confirm:true});
   if(r&&r.ok){toast(r.note||'已安装','ok');await loadRealIp();}

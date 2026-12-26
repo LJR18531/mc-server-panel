@@ -152,10 +152,10 @@ let PANEL_PORT = CFG.port;
 // 2026-12-12 查 Modrinth：HAProxyCompat 1.1.0 明确支持 NeoForge/Fabric 26.1–26.3（FRP/nginx/HAProxy/Traefik）；
 // Paper 系 1.18.2+ 自带 proxies.proxy-protocol；Spigot/原版没有原生支持，不能假装能一键。
 const REALIP_MODS = [
-  { id: 'haproxycompat', name: 'HAProxyCompat', projectId: 'qepfBTp0', version: '1.1.0',
+  { id: 'haproxycompat', name: 'HAProxyCompat', projectId: 'qepfBTp0', version: '1.1.x',
     games: '1.21–1.21.11 / 26.1–26.3', loaders: ['neoforge', 'fabric'], license: 'GPL-3.0-or-later', auto: true,
     url: 'https://modrinth.com/mod/haproxycompat',
-    note: '明确支持 FRP / nginx / HAProxy / Traefik；NeoForge 26.3 一键安装时面板会自动修复上游 1.1.0 的 COMMON 配置类型崩溃问题。' },
+    note: '明确支持 FRP / nginx / HAProxy / Traefik；NeoForge 26.3 一键安装时面板会自动修复上游 1.1.x 的 COMMON 配置类型崩溃问题。' },
   { id: 'proxy-protocol-support', name: 'Proxy Protocol Support', projectId: 'mfONdVnp', version: '1.2.2-fabric',
     games: '26.1–26.3（Fabric）', loaders: ['fabric', 'forge', 'quilt'], license: 'MIT', auto: true,
     url: 'https://modrinth.com/mod/proxy-protocol-support',
@@ -1673,12 +1673,29 @@ function parseHaproxyCompatConfigText(text) {
     if (/^-?\d+$/.test(s)) return +s;
     return s;
   };
+  const stripComment = raw => {
+    const s = String(raw || '');
+    let out = '', quote = '', esc = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (esc) { out += ch; esc = false; continue; }
+      if (quote) {
+        if (ch === '\\' && quote === '"') { out += ch; esc = true; continue; }
+        if (ch === quote) quote = '';
+        out += ch; continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
+      if (ch === '#') break;
+      out += ch;
+    }
+    return out.trim();
+  };
   for (const line of String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const t = line.trim();
     if (!t || t[0] === '#' || t[0] === '[') continue;
     const m = t.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
     if (!m) continue;
-    const k = m[1].toLowerCase(), v = parseVal(m[2]);
+    const k = m[1].toLowerCase(), v = parseVal(stripComment(m[2]));
     if (k === 'enabled') { out.enabled = v === true; out.found.enabled = true; }
     else if (k === 'require_proxy_protocol') { out.requireProxy = v === true; out.found.requireProxy = true; }
     else if (k === 'trusted_proxies') { out.trustedProxies = Array.isArray(v) ? v.map(String) : []; out.found.trustedProxies = true; }
@@ -2592,11 +2609,19 @@ function hyperPwCmd(name, pw) {
 }
 function parseHyperPwOut(raw) {
   const s = String(raw == null ? '' : raw);
+  // 先认清成功回文：密码本身可能正好是 UNKNOWN / COULD_NOT 之类的合法大写串，不能被错误词正则误伤
+  const m = s.match(/has the following contents:\s*"((?:[^"\\]|\\.)*)"/);
+  if (m) {
+    const pw = m[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"');
+    return { exists: pw.length > 0, pw };
+  }
   if (/Found no elements|No such|No data|does not exist|Unknown|not found|could not/i.test(s)) return { exists: false, pw: '' };
-  const m = s.match(/has the following contents:\s*"((?:[^"\\]|\\.)*)"/) || s.match(/"((?:[^"\\]|\\.)*)"/);
-  if (!m) return { exists: false, pw: '' };
-  const pw = m[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"');
-  return { exists: pw.length > 0, pw };
+  const m2 = s.match(/^\s*"((?:[^"\\]|\\.)*)"\s*$/);
+  if (m2) {
+    const pw = m2[1].replace(/\\\\/g, '\\').replace(/\\"/g, '"');
+    return { exists: pw.length > 0, pw };
+  }
+  return { exists: false, pw: '' };
 }
 function hyperReadPassword(name) {
   if (!rconConfigured()) throw new Error('这个面板指向的服务端没开 RCON：server.properties 里要 enable-rcon=true 且 rcon.password 非空，改完重启服务端');
@@ -2657,8 +2682,32 @@ function hyperResetCommands(name) {
     'tag ' + name + ' remove xhl_signing',
     'tag ' + name + ' remove xhl_suspended',
     'tag ' + name + ' remove xhl_in_suspended',
-    'scoreboard players reset ' + name + ' xhl_fails'
+    'scoreboard players reset ' + name + ' xhl_fails',
+    'dialog clear ' + name,
+    'team leave ' + name
   ];
+}
+// Hyper Login 解除输错锁定/卡在登录界面：清掉弹窗与登录中的瞬时标签，保留已注册密码和 xhl_signed_in（已注册标记）。
+// 不添加 xhl_logged_in —— 普通玩家仍需自己输密码；假人走下面的 loginBypassCmds。
+function hyperUnlockCmds(name) {
+  return [
+    'tag ' + name + ' remove xhl_logging',
+    'tag ' + name + ' remove xhl_signing',
+    'tag ' + name + ' remove xhl_suspended',
+    'tag ' + name + ' remove xhl_in_suspended',
+    'scoreboard players reset ' + name + ' xhl_fails',
+    'dialog clear ' + name,
+    'team leave ' + name
+  ];
+}
+// 假人/受管账号不需要走游戏内登录：旧 login_pack 移除 login_unverified，Hyper Login 先写入已完成登录的两个标签，
+// 再清掉登录中/锁定标签、关闭弹窗并退出登录冻结队伍（标签顺序不能反：tick 会趁中间状态重新弹登录键盘）。
+function loginBypassCmds(name) {
+  if (authBackendInfo().kind === 'hyper') return [
+    'tag ' + name + ' add xhl_signed_in',
+    'tag ' + name + ' add xhl_logged_in'
+  ].concat(hyperUnlockCmds(name));
+  return ['tag ' + name + ' remove login_unverified'];
 }
 
 // ---- 拉起外部程序（跨平台，而且绝不让面板陪着一起死）----
@@ -3173,7 +3222,7 @@ async function deployBot(key, src) {
   }
   deployFail[key] = 0;
   // 模组会把名字扭成它档案里的写法，后面统一用它认的那个
-  try { log.push('解登录锁 → ' + String(await rcon.cmd('tag ' + nm + ' remove login_unverified') || '').trim()); }
+  try { const o = await rcon.run(loginBypassCmds(nm)); log.push('解登录锁 → ' + (o.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行')); }
   catch (e) { log.push('解登录锁失败：' + e.message); }
   const ps = p.pos || {}, fc = p.facing || {};
   if (Number.isFinite(ps.x) && Number.isFinite(ps.y) && Number.isFinite(ps.z)) {
@@ -3351,7 +3400,7 @@ async function botWizard(o) {
   }
   const use = online;
   // ② 解登录锁
-  try { steps.push('解登录锁 → ' + String(await rcon.cmd('tag ' + use + ' remove login_unverified') || '').trim()); }
+  try { const o = await rcon.run(loginBypassCmds(use)); steps.push('解登录锁 → ' + (o.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行')); }
   catch (e) { steps.push('解登录锁失败：' + e.message); }
   // ③ 站到目标格（带朝向就一起给）
   const tpcmd = 'tp ' + use + ' ' + x + ' ' + y + ' ' + z + (yaw === null ? '' : ' ' + yaw + ' ' + (Number(o.pitch) || 0));
@@ -9231,6 +9280,7 @@ WantedBy=multi-user.target
       const OPS = new Set(json(path.join(SERVER_DIR, 'ops.json'), []).map(o => String(o.name).toLowerCase()));
       const WL = new Set(json(path.join(SERVER_DIR, 'whitelist.json'), []).map(o => String(o.name).toLowerCase()));
       const TAGS = ['Dimension', 'Pos', 'Health', 'XpLevel', 'foodLevel', 'playerGameType', 'Tags'];
+      const authKind = authBackendInfo().kind;
       for (const n of names.slice(0, 12)) {
         const nm = safeName(n); if (!nm) continue;
         const rec = { name: nm };
@@ -9242,7 +9292,10 @@ WantedBy=multi-user.target
         rec.pos = grab(1); rec.hp = grab(2); rec.lvl = grab(3); rec.food = grab(4); rec.mode = grab(5); rec.tags = grab(6);
         rec.modeName = GM[parseInt(rec.mode, 10)] || rec.mode;
         // \l 在正则里就是个没有意义的恒等转义，写错不自知：这里要的是词边界
-        rec.locked = /\blogin_unverified\b/.test(String(rec.tags));
+        const tagStr = String(rec.tags);
+        rec.locked = authKind === 'hyper'
+          ? /\bxhl_(?:suspended|signing|logging)\b/.test(tagStr) || !/\bxhl_logged_in\b/.test(tagStr)
+          : /\blogin_unverified\b/.test(tagStr);
         // 假人的 UUID 是随机的（v4），离线真人的是 MD5("OfflinePlayer:"+名) 造出来的（v3），
         // 所以"按这个名字算出来的 .dat 在不在"就能区分：不在 = 假人（或刚进服还没落盘的真人）。
         rec.noSave = !playerDatAnywhere(offlineUUID(nm)).length;
@@ -9494,8 +9547,9 @@ WantedBy=multi-user.target
         }
         if (online) {
           dollNames.add(online.toLowerCase()); dollNames.add(n.toLowerCase());
-          const t = 'tag ' + online + ' remove login_unverified';
-          audit('panel', t); await rcon.cmd(t);
+          const bypass = loginBypassCmds(online);
+          for (const t of bypass) audit('panel', t);
+          await rcon.run(bypass);
           // 解掉锁定后假人还挂在 0,10000,0 的空中，会一路掉进虚空摔死 —— 顺手放到世界出生点
           const w = worldSpawn();
           let moved = '';
@@ -9504,9 +9558,9 @@ WantedBy=multi-user.target
             audit('panel', tpCmd);
             moved = (await rcon.cmd(tpCmd)).trim();
           }
-          out = online + ' 已上线（模组会自己改大小写），解掉了登录锁定，并放到世界出生点'
+          out = online + ' 已上线（模组会自己改大小写），解掉了登录保护，并放到世界出生点'
             + (w ? ' ' + w.dim + ' ' + w.x + ',' + w.y + ',' + w.z : '')
-            + '。不解锁的话 login_pack 每 tick 把它丢回 0 10000 0，怎么传送都挪不动；'
+            + '。旧 login_pack 会把没解锁的假人每 tick 丢回 0 10000 0，Hyper Login 会弹登录键盘把假人卡住；'
             + '光解锁不挪位置它会从一万格高空一路掉进虚空摔死。';
         } else {
           // 实测两种失败都见过：①SiliconeDolls 生成前要先向 Mojang 查这个名字的档案，查不到或拉不到就**静默不生成**
@@ -9577,13 +9631,15 @@ WantedBy=multi-user.target
       const n = safeName(b.name);
       if (!n) return send(400, { error: '玩家名字不合法' });
       const authK = authBackendInfo();
-      const loginLockTag = authK.kind === 'hyper' ? 'xhl_suspended' : 'login_unverified';
+      const loginUnlockCmds = authK.kind === 'hyper'
+        ? hyperUnlockCmds(n)
+        : ['tag ' + n + ' remove login_unverified'];
       const A = {
         heal: ['effect give ' + n + ' minecraft:regeneration 6 4 true', '回血：6 秒 IV 级再生（约 20 点）'],
         feed: ['effect give ' + n + ' minecraft:saturation 6 4 true', '喂食：6 秒 IV 级饱和（直接满饱食度）'],
         clear: ['effect clear ' + n, '清掉这个玩家身上所有状态效果'],
-        unlock: ['tag ' + n + ' remove ' + loginLockTag, authK.kind === 'hyper'
-          ? '解除 Hyper Login 的输错锁定（若还卡在提示界面，让他退出重进一次）'
+        unlock: [loginUnlockCmds, authK.kind === 'hyper'
+          ? '解除 Hyper Login 的输错锁定、关闭锁定弹窗并清零失败次数（在线时会重新弹出登录键盘）'
           : '解开 login_pack 的悬空锁定（它只是不再被每 tick 扔回高空，位置不会自己变）'],
       };
       const act = String(b.action || '');
@@ -9591,7 +9647,7 @@ WantedBy=multi-user.target
         const w = worldSpawn();
         if (!w) return send(400, { error: '读不到世界出生点（level.dat 里没有 Data.spawn？）' });
         // 维度必须带 minecraft: 前缀（worldSpawn 返回的是去掉前缀的），否则服务端判 Unknown dimension
-        const cmds = ['tag ' + n + ' remove ' + loginLockTag,
+        const cmds = [...loginUnlockCmds,
           'execute in minecraft:' + w.dim + ' run tp ' + n + ' ' + w.x + ' ' + w.y + ' ' + w.z];
         if (act === 'rescue') cmds.unshift('effect give ' + n + ' minecraft:regeneration 6 4 true');
         audit('panel', '[assist] ' + act + ' ' + n);        // 先记账再执行：RCON 挂了也要留下"试过"的痕迹
@@ -9600,8 +9656,10 @@ WantedBy=multi-user.target
       }
       if (!hasOwn(A, act)) return send(400, { error: '未知的帮助动作' });
       audit('panel', '[assist] ' + act + ' ' + n);
-      const out = (await rcon.cmd(A[act][0])).trim();
-      return send(200, { cmd: A[act][0], desc: A[act][1], out: out || '已执行' });
+      const cmds = Array.isArray(A[act][0]) ? A[act][0] : [A[act][0]];
+      const outs = await rcon.run(cmds);
+      return send(200, { cmd: cmds.join(' ; '), desc: A[act][1],
+        out: outs.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行' });
     }
     // ---------- 物品发放 / 没收：id 与数量都严格校验后再拼指令，避免从页面注入任意指令 ----------
     if (u.pathname === '/api/give' && req.method === 'POST') {
@@ -10213,7 +10271,7 @@ WantedBy=multi-user.target
           audit('panel', '吊销密码并强制重注册 ' + n + '（Hyper Login）');
           return send(200, Object.assign({ out: outs.map(x => String(x || '').trim()).filter(Boolean).join(' / ').slice(0, 300) || '已移除',
             name: n, note: '已移除 ' + n + ' 的 Hyper Login 密码和登录标签：下次进服会进入注册屏幕键盘。'
-              + '若他之前输错 5 次被锁（xhl_suspended），需要退出重进/重启服务端，或在线时再点一次重置。' }, rc));
+              + '若他正在线，登录弹窗已清掉并会在下一 tick 重新弹出注册键盘。' }, rc));
         }
         return send(400, { error: '未知动作' });
       }
@@ -10731,7 +10789,7 @@ WantedBy=multi-user.target
         note: entry.name + ' 已经装好了（' + haveNow.map(x => x.file).join('、') + '），不重复安装；要换版本先停服并删旧 jar 再装。' });
       if (b.confirm !== true) return send(200, { dryRun: true, plugin: entry,
         note: '会从 Modrinth 取回 ' + entry.name + '（匹配 ' + (rt.mc || '当前版本') + '），装进 mods/；'
-          + (needNeoPatch ? 'NeoForge 26.3 会先自动把上游 1.1.0 的 COMMON 配置类型改成 STARTUP 再安装；' : '')
+          + (needNeoPatch ? 'NeoForge 26.3 会先自动把上游 1.1.x 的 COMMON 配置类型改成 STARTUP 再安装；' : '')
           + '装完要重启服务端。' });
       let staged = [];
       try {
@@ -10753,13 +10811,14 @@ WantedBy=multi-user.target
             } catch (e) {
               try { fs.unlinkSync(outFile); } catch (e2) {}
               for (const s of staged) { try { fs.unlinkSync(s.path); } catch (e2) {} try { fs.unlinkSync(path.join(MOD_STAGING, s.id + '.json')); } catch (e2) {} }
-              return send(200, { ok: false, error: '下载到的 jar 不是预期的 HAProxyCompat 1.1.0（自动修复失败：' + (e.message || e) + '），没有安装', plugin: entry });
+              return send(200, { ok: false, error: '下载到的 jar 不是可识别的 HAProxyCompat（自动修复失败：' + (e.message || e) + '），没有安装', plugin: entry });
             }
             st.sha1 = crypto.createHash('sha1').update(fs.readFileSync(st.path)).digest('hex');
             st.size = fs.statSync(st.path).size;
-            st.name = safeFileName(String(st.name || 'haproxycompat-1.1.0.jar').replace(/\.jar$/i, '') + '-neoforge263-patched.jar', '.jar');
+            st.name = safeFileName(String(st.name || 'haproxycompat-1.1.x.jar').replace(/\.jar$/i, '') + '-neoforge263-patched.jar', '.jar');
+            const stVer = String((st.market && st.market.versionName) || (st.meta && st.meta.version) || '').trim() || '1.1.x';
             st.provenance = { patched: true, officialSha1,
-              note: 'HAProxyCompat 1.1.0 在 NeoForge 26.3 的兼容修复：仅把 NeoForge 类常量池中的 ModConfig.Type.COMMON 改为 STARTUP，其余条目原样重打包（面板安装时自动完成）。' };
+              note: 'HAProxyCompat ' + stVer + ' 在 NeoForge 26.3 的兼容修复：仅把 NeoForge 类常量池中的 ModConfig.Type.COMMON 改为 STARTUP，其余条目原样重打包（面板安装时自动完成）。' };
             st.source = String(st.source || 'Modrinth') + ' · 26.3 自动修复版';
             const rec = Object.assign({}, st); delete rec.path;
             writeJsonSafe(path.join(MOD_STAGING, st.id + '.json'), rec);

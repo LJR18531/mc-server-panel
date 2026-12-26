@@ -222,8 +222,9 @@ process.on('unhandledRejection', crash);
     ['/api/chunky', r => !!jsonOf(r), '任意 JSON'],
     ['/api/watchdog', r => !!jsonOf(r), '任意 JSON'],
     ['/api/parity', r => !!jsonOf(r), '任意 JSON'],
-    ['/api/modintegrity', r => { const j = jsonOf(r); return j && Array.isArray(j.rows) && j.rows.length > 0
-      && j.rows.every(x => ['official', 'patched', 'untracked', 'drift'].includes(x.status)); }, 'rows[] 且状态在白名单内'],
+    ['/api/modintegrity', r => { const j = jsonOf(r); return j && Array.isArray(j.rows)
+      && (j.total === 0 ? j.rows.length === 0 : j.rows.length > 0)
+      && j.rows.every(x => ['official', 'patched', 'untracked', 'drift'].includes(x.status)); }, 'rows[] 且状态在白名单内（空 mods 目录允许空表）'],
     ['/api/enchants', r => { const j = jsonOf(r); return j && Array.isArray(j.list) && j.list.length === 43
       && j.list.every(x => /^minecraft:[a-z_]+$/.test(x.id) && x.cn); }, '43 条且每条都有中文名'],
     ['/api/datapacks', r => has(jsonOf(r), 'enabled') && Array.isArray(jsonOf(r).enabled) && has(jsonOf(r), 'guard'), 'enabled[] + guard 三态'],
@@ -4705,7 +4706,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     const vm18 = require('vm');
     const cx18 = vm18.createContext({});
     vm18.runInContext(grab5(src, 'parseHaproxyCompatConfigText'), cx18);
-    const hc18 = cx18.parseHaproxyCompatConfigText('\uFEFF# cfg\n[general]\n\tenabled = true\n\trequire_proxy_protocol = true\n\ttrusted_proxies = ["127.0.0.1/32", "::1/128"]\n\tlog_connections = false\n\tkick_message = "This server requires a proxy connection."\n');
+    const hc18 = cx18.parseHaproxyCompatConfigText('\uFEFF# cfg\n[general]\n\tenabled = true # 启用\n\trequire_proxy_protocol = true\n\ttrusted_proxies = ["127.0.0.1/32", "::1/128"]\n\tlog_connections = false\n\tkick_message = "This server requires a proxy connection."\n');
     const hc18off = cx18.parseHaproxyCompatConfigText('[general]\nenabled = false\n');
     ok('HAProxyCompat 状态读取真配置：enabled / require_proxy_protocol / trusted_proxies / log_connections / kick_message 都能解析，BOM 与制表符不影响结果',
       hc18.enabled === true && hc18.requireProxy === true && hc18.trustedProxies.join(',') === '127.0.0.1/32,::1/128' &&
@@ -4747,6 +4748,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     const hk18 = cx18.hyperKeyForName('LJR');
     const cmd18 = cx18.hyperPwCmd('LJR', 'MC2026_SERVER');
     const ok18 = cx18.parseHyperPwOut('Storage minecraft:xhl has the following contents: "MC2026_SERVER"');
+    const unk18 = cx18.parseHyperPwOut('Storage minecraft:xhl has the following contents: "UNKNOWN"');
     const no18 = cx18.parseHyperPwOut('Found no elements matching line_abc');
     const gp18 = cx18.genHyperPw();
     ok('Hyper Login 密码规则：支持大写字母+数字+下划线（4-24 位），保留纯数字兼容，拒绝小写/空格/符号；命令存储键用离线 UUID 的 4 个有符号 int 拼接，回文解析正确',
@@ -4754,17 +4756,26 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         !!cx18.hyperPwError('abcdef') && !!cx18.hyperPwError('bad pass') && !!cx18.hyperPwError('AB') &&
         hk18.key === '1271939723-150192157-1808259684131746449' &&
         cmd18.includes('line_1271939723-150192157-1808259684131746449') && cmd18.includes('psw_saved:"MC2026_SERVER"') &&
-        ok18.exists === true && ok18.pw === 'MC2026_SERVER' && no18.exists === false &&
+        ok18.exists === true && ok18.pw === 'MC2026_SERVER' && unk18.exists === true && unk18.pw === 'UNKNOWN' &&
+        no18.exists === false &&
         /^[A-Z0-9]{10}$/.test(gp18) && /[A-Z]/.test(gp18) && /[0-9]/.test(gp18),
-      JSON.stringify({ key: hk18.key, cmd: cmd18.slice(0, 90), ok18, no18, gp18 }));
+      JSON.stringify({ key: hk18.key, cmd: cmd18.slice(0, 90), ok18, unk18, no18, gp18 }));
   } catch (e) { ok('Hyper Login 密码规则：支持大写字母+数字+下划线（4-24 位），保留纯数字兼容，拒绝小写/空格/符号；命令存储键用离线 UUID 的 4 个有符号 int 拼接，回文解析正确', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
   ok('密码页与登录密码接口接入 Hyper Login：支持非纯数字、能设置/查询/重置/查名单，安全体检不再拿 login_pack 的 mcpanel_auth_guard 误报；PROXY 配置与 HAProxyCompat 状态也会反映到页面',
     /function authBackendInfo/.test(src) && /if \(auth\.kind === 'hyper'\)/.test(src) && /hyperPasswordHolders/.test(src) &&
       /psw_saved/.test(src) && /if \(authK\.kind === 'hyper'\) \{[\s\S]{0,2000}旧的登录护栏 mcpanel_auth_guard/.test(src) &&
       /adminsWithPw: hs\.filter\(h => h\.known && opNames\.has/.test(src) &&
+      /loginUnlockCmds = authK\.kind === 'hyper'[\s\S]{0,160}hyperUnlockCmds\(n\)/.test(src) &&
+      /function hyperUnlockCmds\(name\)[\s\S]{0,800}dialog clear ' \+ name[\s\S]{0,120}team leave ' \+ name/.test(src) &&
+      /function loginBypassCmds\(name\)[\s\S]{0,700}xhl_logged_in[\s\S]{0,200}hyperUnlockCmds\(name\)/.test(src) &&
+      /function hyperResetCommands\(name\)[\s\S]{0,1000}dialog clear ' \+ name[\s\S]{0,80}team leave ' \+ name/.test(src) &&
+      /const bypass = loginBypassCmds\(online\);[\s\S]{0,600}rcon\.run\(bypass\)/.test(src) &&
       /if \(hcMods\.length\) modEnabled = hcCfg\.exists/.test(src) && /require_proxy_protocol/.test(src) &&
       page.text.includes("kind==='hyper'") && page.text.includes('大写字母 A-Z') && page.text.includes('require_proxy_protocol=') &&
-      page.text.includes('26.3 自动修复后安装'),
+      page.text.includes('26.3 自动修复后安装') && page.text.includes("r.backend==='hyper'") &&
+      page.text.includes("loginKind==='hyper'") && page.text.includes("show('pw')") &&
+      !/被 login_pack 锁在 0 10000 0/.test(page.text) &&
+      !/scoreboard players list login_password/.test(page.text) &&
     'authBackendInfo / hyper 分支 / securityChecks 分支 / HAProxyCompat 配置状态 / 页面适配都在');
 
   // ---------- 3.9.0：Linux 真机（WSL2 Ubuntu + 真 node）跑出来的一串坑 ----------
