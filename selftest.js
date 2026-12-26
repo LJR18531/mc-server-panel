@@ -6985,7 +6985,8 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         const j2 = jsonOf(r2) || {};
         leak = (j2.hits || []).filter(h => String(h.text || '').includes(pw)).length;
       }
-      srOk = r1.status === 200 && j1.q === 'enable-rcon' && typeof j1.scanned === 'number' && Array.isArray(j1.skippedBig) &&
+      srOk = r1.status === 200 && j1.q === 'enable-rcon' && typeof j1.scanned === 'number' &&
+        Array.isArray(j1.skippedBig) && typeof j1.scanLimited === 'boolean' && typeof j1.truncated === 'boolean' &&
         hits1.some(h => h.rel === 'server.properties' && +h.line > 0) && bad.status === 400 && /q/.test(String(badJ.error || '')) && leak === 0;
       srDetail = 'search=' + r1.status + ' hits=' + hits1.length + ' scanned=' + j1.scanned + ' noQ=' + bad.status + ' 密钥泄漏=' + leak;
     } catch (e) { srDetail = '抛错 ' + e.message; }
@@ -7007,6 +7008,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       const dj = jsonOf(dry) || {};
       const after = jsonOf(await req({ path: '/api/jobs', headers: A })) || {};
       const dryOk = dry.status === 200 && dj.dryRun === true && (dj.valid || []).length === 1 &&
+        (dj.valid || [])[0].enabled === false &&
         (dj.skipped || []).length === 3 && (before.jobs || []).length === (after.jobs || []).length;
       const imp = await req({ method: 'POST', path: '/api/jobs/import', headers: A }, { jobs: list, confirm: true });
       const ij = jsonOf(imp) || {};
@@ -7029,13 +7031,22 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     ok('定时任务导出/导入：预检不落盘、坏任务/过期任务/重复任务会跳过；确认后导入的是停用任务且不带内部 id/tag，重复导入不再加，最后能删掉', jOk, jDetail);
   }
   ok('本轮新增界面接线完整：配置内容搜索、任务导入导出按钮、世界快捷控制（含 tick 校验）',
-    /id="fq"[\s\S]{0,320}?searchFiles\(\)/.test(page.text) && /async function searchFiles\(/.test(page.text) &&
+    /id="cfgsq"[\s\S]{0,320}?searchFiles\(\)/.test(page.text) && /\$\('cfgsq'\)\.value\.trim\(\)/.test(page.text) &&
+      /async function searchFiles\(/.test(page.text) &&
       /async function openSearchHit\(/.test(page.text) && /jslit\(h\.rel\)/.test(page.text) &&
       /onclick="exportJobs\(\)"/.test(page.text) && /onchange="importJobs\(this\)"/.test(page.text) &&
       /async function exportJobs\(/.test(page.text) && /async function importJobs\(/.test(page.text) &&
       /onclick="worldCmd\('time set day'\)"/.test(page.text) && /function worldTimeSet\(/.test(page.text) &&
       /raw<0\|\|\+raw>24000/.test(page.text) && /function worldCmd\(cmd\)/.test(page.text),
-    '配置搜索：fq/searchFiles/openSearchHit/jslit；任务：exportJobs/importJobs 与按钮；世界：worldCmd/worldTimeSet/tick 校验');
+    '配置搜索：cfgsq/searchFiles/openSearchHit/jslit；任务：exportJobs/importJobs 与按钮；世界：worldCmd/worldTimeSet/tick 校验');
+  {
+    const staticHtml = page.text.replace(/<script[\s\S]*?<\/script>/gi, '');
+    const ids = [...staticHtml.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+    const seenIds = new Set(), dupIds = [];
+    for (const id of ids) { if (seenIds.has(id)) dupIds.push(id); seenIds.add(id); }
+    ok('页面静态 HTML 的元素 id 不重复（重复会让 $() 取到别的输入框）', dupIds.length === 0,
+      dupIds.length ? '重复：' + dupIds.join('、') : '静态 id ' + ids.length + ' 个，无重复');
+  }
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

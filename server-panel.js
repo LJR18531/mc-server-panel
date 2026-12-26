@@ -3129,29 +3129,35 @@ function previewJobImport(list) {
   const valid = [], skipped = [];
   const seen = new Set(JOBS.map(jobImportSig));
   const now = Date.now();
-  for (let i = 0; i < list.length; i++) {
-    const raw = list[i];
-    const label = raw && typeof raw === 'object' && typeof raw.name === 'string' && raw.name.trim()
-      ? raw.name.trim().slice(0, 40) : ('#' + (i + 1));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { skipped.push({ index: i + 1, name: label, reason: '不是任务对象' }); continue; }
-    if (typeof raw.name !== 'string' || !raw.name.trim()) { skipped.push({ index: i + 1, name: label, reason: '缺少任务名' }); continue; }
-    // 只挑允许的字段；tag 不导入（tempban 自动解封这种内部标记不能从外部文件带进来）
-    const src = {
-      name: raw.name, kind: raw.kind, at: raw.at, weekday: raw.weekday, everyMin: raw.everyMin,
-      runAt: raw.runAt, cmds: raw.cmds === undefined ? [] : raw.cmds,
-      act: raw.act == null ? 'none' : raw.act, enabled: raw.enabled !== false
-    };
-    let j;
-    try { j = newJob(src); }
-    catch (e) { skipped.push({ index: i + 1, name: label, reason: e.message }); continue; }
-    if (!j.cmds.length && j.act === 'none') { skipped.push({ index: i + 1, name: j.name, reason: '既没有指令也没有额外动作' }); continue; }
-    if (j.kind === 'once' && j.runAt <= now) { skipped.push({ index: i + 1, name: j.name, reason: '一次性任务时间已过' }); continue; }
-    const sig = jobImportSig(j);
-    if (seen.has(sig)) { skipped.push({ index: i + 1, name: j.name, reason: '已存在同名同内容任务（或文件内重复）' }); continue; }
-    seen.add(sig);
-    valid.push({ index: i + 1, job: j });
+  const seq0 = jobSeq;
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      const label = raw && typeof raw === 'object' && typeof raw.name === 'string' && raw.name.trim()
+        ? raw.name.trim().slice(0, 40) : ('#' + (i + 1));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { skipped.push({ index: i + 1, name: label, reason: '不是任务对象' }); continue; }
+      if (typeof raw.name !== 'string' || !raw.name.trim()) { skipped.push({ index: i + 1, name: label, reason: '缺少任务名' }); continue; }
+      // 只挑允许的字段；tag 不导入（tempban 自动解封这种内部标记不能从外部文件带进来）
+      const src = {
+        name: raw.name, kind: raw.kind, at: raw.at, weekday: raw.weekday, everyMin: raw.everyMin,
+        runAt: raw.runAt, cmds: raw.cmds === undefined ? [] : raw.cmds,
+        act: raw.act == null ? 'none' : raw.act, enabled: raw.enabled !== false
+      };
+      let j;
+      try { j = newJob(src); }
+      catch (e) { skipped.push({ index: i + 1, name: label, reason: e.message }); continue; }
+      if (!j.cmds.length && j.act === 'none') { skipped.push({ index: i + 1, name: j.name, reason: '既没有指令也没有额外动作' }); continue; }
+      if (j.kind === 'once' && j.runAt <= now) { skipped.push({ index: i + 1, name: j.name, reason: '一次性任务时间已过' }); continue; }
+      const sig = jobImportSig(j);
+      if (seen.has(sig)) { skipped.push({ index: i + 1, name: j.name, reason: '已存在同名同内容任务（或文件内重复）' }); continue; }
+      seen.add(sig);
+      valid.push({ index: i + 1, job: j });
+    }
+    return { valid, skipped };
+  } finally {
+    // 预检只是看看，不占任务编号；确认导入时再统一发号
+    jobSeq = seq0;
   }
-  return { valid, skipped };
 }
 loadJobs();
 setInterval(jobTick, 20000);
@@ -11207,15 +11213,18 @@ WantedBy=multi-user.target
       const q = String(u.searchParams.get('q') || '').trim();
       if (!q) return send(400, { error: '要带 q（搜什么内容）' });
       if (q.length > 60) return send(400, { error: '搜索词太长（最多 60 个字符）' });
-      if (/[\r\n\0]/.test(q)) return send(400, { error: '搜索词里不能有换行或控制字符' });
+      if (/[\x00-\x1f\x7f]/.test(q)) return send(400, { error: '搜索词里不能有换行或控制字符' });
       const needle = q.toLowerCase();
       const hits = [], skippedBig = [];
-      let scanned = 0, truncated = false;
-      const MAX_HITS = 200;
+      let scanned = 0, truncated = false, scanLimited = false, bytesRead = 0;
+      const MAX_HITS = 200, MAX_SCAN_BYTES = 24 * 1024 * 1024;
       for (const f of listConfigEntries()) {
         if (f.size > 2e6) { skippedBig.push(f.rel); continue; }
+        // 配置目录可能塞满大文件：限制一轮最多读 24 MB，宁可少搜也不要把面板事件循环冻住
+        if (bytesRead + f.size > MAX_SCAN_BYTES) { scanLimited = true; break; }
         let text;
         try { text = fs.readFileSync(f.abs, 'utf8'); } catch (e) { continue; }
+        bytesRead += Buffer.byteLength(text, 'utf8');
         // 顶层 server.properties 先打码再搜，避免搜索结果把 RCON 密码等密钥原文带出来
         if (f.rel === 'server.properties') text = redactPropsText(text);
         const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -11228,7 +11237,7 @@ WantedBy=multi-user.target
         }
         if (truncated) break;
       }
-      return send(200, { q, hits, scanned, skippedBig, truncated });
+      return send(200, { q, hits, scanned, skippedBig, truncated, scanLimited });
     }
     if (u.pathname === '/api/file' && req.method === 'GET') {
       const abs = safeConfigPath(u.searchParams.get('p'));
@@ -11783,13 +11792,16 @@ WantedBy=multi-user.target
       const p = previewJobImport(list);
       if (b.confirm !== true) return send(200, {
         dryRun: true, total: list.length, existing: JOBS.length,
-        valid: p.valid.map(v => ({ index: v.index, name: v.job.name, kind: v.job.kind })),
+        valid: p.valid.map(v => ({ index: v.index, name: v.job.name, kind: v.job.kind, enabled: v.job.enabled !== false })),
         skipped: p.skipped,
         note: p.valid.length ? '预检通过，确认后才会写入任务表。' : '没有可导入的任务。'
       });
       if (!p.valid.length) return send(200, { ok: true, imported: 0, skipped: p.skipped, jobs: JOBS, note: '没有可导入的任务，任务表未改动。' });
       if (JOBS.length + p.valid.length > 300) return send(400, { error: '导入后任务总数会超过 300 条上限，请先清理旧任务' });
-      for (const v of p.valid) JOBS.push(v.job);
+      for (const v of p.valid) {
+        v.job.id = 'j' + (jobSeq++);
+        JOBS.push(v.job);
+      }
       if (!saveJobs()) { reloadJobsFromDisk(); return send(500, { error: '导入的任务没能写进 jobs.json（文件读坏了或面板目录不可写），任务表已恢复成盘上的旧内容。' }); }
       audit('panel', '导入定时任务 ' + p.valid.length + ' 条：' + p.valid.map(v => v.job.name).slice(0, 8).join('、') + (p.valid.length > 8 ? ' 等' : '') + (p.skipped.length ? '；跳过 ' + p.skipped.length + ' 条' : ''));
       return send(200, {

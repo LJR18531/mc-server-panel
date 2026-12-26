@@ -1616,7 +1616,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <button class="b" onclick="loadFiles()">刷新列表</button>
   <button class="b" onclick="readFile()">读取</button>
   <button class="b go" onclick="writeFile()">保存</button></div>
-  <div class="row" style="margin-top:var(--sp-2)"><input id="fq" placeholder="在这些配置里搜内容，例如 maxPlayers / enabled" style="flex:1;min-width:260px" onkeydown="if(event.key==='Enter')searchFiles()">
+  <div class="row" style="margin-top:var(--sp-2)"><input id="cfgsq" placeholder="在这些配置里搜内容，例如 maxPlayers / enabled" style="flex:1;min-width:260px" onkeydown="if(event.key==='Enter')searchFiles()">
    <button class="b" onclick="searchFiles()">搜索内容</button><span class="hint" id="fsmeta" style="margin:0"></span></div>
   <div id="fsearch" style="margin-top:var(--sp-2)"></div>
   <p class="hint">只能编辑 <code>server\config\</code> 下的配置和几个名单文件，路径由服务端校验，改不了别的地方。多数模组配置要重启才生效。</p>
@@ -3722,17 +3722,20 @@ async function writeFile(){const p=$('fsel').value;if(!p)return toast('先选文
  if(FILEREAD.path!==p)return toast('选中的文件和编辑器里加载的不是同一个 —— 先点「读取」再改/保存（避免把别的文件内容写进来）','err');
  try{const r=await post('/api/file',{path:p,text:$('fedit').value});FILEREAD.text=$('fedit').value;$('fout').style.display='block';$('fout').textContent=r.note||'已保存';toast('已保存 '+p,'ok');loadFileHist();}catch(e){toast(e.message,'err');}}
 // 跨配置文件搜内容：结果里的「打开」会切到对应文件并选中匹配行
+let CFGSEARCH_SEQ=0;
 async function searchFiles(){
- const q=$('fq').value.trim();if(!q)return toast('先输入要搜索的内容','err');
+ const q=$('cfgsq').value.trim();if(!q)return toast('先输入要搜索的内容','err');
+ const seq=++CFGSEARCH_SEQ;
  const box=$('fsearch'),meta=$('fsmeta');if(box)box.innerHTML='<p class="hint" style="margin:0">搜索中…</p>';
  try{const r=await api('/api/files/search?q='+encodeURIComponent(q));
-  if(meta)meta.textContent='搜了 '+r.scanned+' 个文件'+(r.skippedBig&&r.skippedBig.length?'，跳过 '+r.skippedBig.length+' 个超过 2 MB 的文件':'')+(r.truncated?'，结果超过 '+r.hits.length+' 条已截断':'');
-  if(!r.hits.length){if(box)box.innerHTML='<p class="hint" style="margin:0">没有找到「'+esc(q)+'」'+(r.skippedBig&&r.skippedBig.length?'（有 '+r.skippedBig.length+' 个超过 2 MB 的文件未搜）':'')+'。</p>';toast('没有匹配内容','warn');return;}
+  if(seq!==CFGSEARCH_SEQ)return;
+  if(meta)meta.textContent='搜了 '+r.scanned+' 个文件'+(r.skippedBig&&r.skippedBig.length?'，跳过 '+r.skippedBig.length+' 个超过 2 MB 的文件':'')+(r.truncated?'，结果超过 '+r.hits.length+' 条已截断':'')+(r.scanLimited?'，配置总量较大只搜了一部分':'');
+  if(!r.hits.length){if(box)box.innerHTML='<p class="hint" style="margin:0">没有找到「'+esc(q)+'」'+(r.skippedBig&&r.skippedBig.length?'（有 '+r.skippedBig.length+' 个超过 2 MB 的文件未搜）':'')+(r.scanLimited?'（配置文件总量较大，只搜了前一部分）':'')+'。</p>';toast(r.scanLimited?'只搜了一部分，没找到匹配内容':'没有匹配内容','warn');return;}
   box.innerHTML='<div class="scroll" style="max-height:260px"><table class="srt"><tr><th style="width:200px">文件</th><th style="width:52px">行</th><th>内容</th><th style="width:72px"></th></tr>'
    +r.hits.map(h=>'<tr><td class="mono" style="font-size:var(--fs-1)">'+esc(h.rel)+'</td><td class="mono">'+(+h.line||1)+'</td><td class="mono" style="font-size:var(--fs-1);white-space:pre-wrap;word-break:break-all">'+esc(h.text||'')+'</td>'
     +'<td><button class="b sm" onclick="openSearchHit(\''+jslit(h.rel)+'\','+(+h.line||1)+')">打开</button></td></tr>').join('')+'</table></div>';
-  toast('找到 '+r.hits.length+' 处匹配'+(r.truncated?'（已截断）':''),'ok');
- }catch(e){if(box)box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(e.message)+'</p>';toast(e.message,'err');}
+  toast('找到 '+r.hits.length+' 处匹配'+(r.truncated?'（已截断）':'')+(r.scanLimited?'（只搜了一部分）':''),'ok');
+ }catch(e){if(seq!==CFGSEARCH_SEQ)return;if(box)box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(e.message)+'</p>';toast(e.message,'err');}
 }
 async function openSearchHit(rel,line){
  const sel=$('fsel');if(![...sel.options].some(o=>o.value===rel)){const o=document.createElement('option');o.value=rel;o.textContent=rel;sel.appendChild(o);}
@@ -5808,10 +5811,10 @@ async function forgetOnce(){
 async function exportJobs(){
   try{const r=await api('/api/jobs/export');
    const blob=new Blob([JSON.stringify(r,null,2)],{type:'application/json'});
-   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;
    const d=new Date(),p=n=>String(n).padStart(2,'0');
    a.download='mcpanel-jobs-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'.json';
-   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
    toast('已导出 '+(r.jobs||[]).length+' 个任务','ok');
   }catch(e){toast(e.message,'err');}
 }
@@ -5825,7 +5828,7 @@ async function importJobs(inp){
   try{
    const pre=await post('/api/jobs/import',{jobs:list,confirm:false});
    const lines=[]
-    .concat((pre.valid||[]).map(x=>'将导入：'+x.name+(x.kind?'（'+x.kind+'）':'')))
+    .concat((pre.valid||[]).map(x=>'将导入：'+x.name+(x.kind?'（'+x.kind+(x.enabled===false?'，停用':'')+'）':'')))
     .concat((pre.skipped||[]).map(x=>'跳过：'+x.name+' — '+x.reason));
    if(out){out.style.display='block';out.textContent=lines.join('\n')||pre.note||'';}
    if(!pre.valid||!pre.valid.length){toast('没有可导入的任务（'+(pre.skipped||[]).length+' 条被跳过）','warn');return;}
