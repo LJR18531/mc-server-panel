@@ -9636,7 +9636,8 @@ WantedBy=multi-user.target
       // （干净安装/空目录 + 同机另一个服占着 25575 时以前就是这条 500，Windows 复检当场红过 7 条）
       if (!rconConfigured()) return send(400, { error: '这个面板指向的服务端没开 RCON：server.properties 里要 enable-rcon=true 且 rcon.password 非空，改完重启服务端' });
       audit('panel', b.cmd);
-      return send(200, { cmd: b.cmd, out: await rcon.cmd(b.cmd) });
+      const cmdOut = await rcon.cmd(b.cmd);
+      return send(200, { cmd: b.cmd, ok: !OP_FAIL_RE.test(String(cmdOut || '')), out: cmdOut });
     }
 
     // ---------- 喊话：广播 / 私聊 / 动作，文本先清洗再拼指令 ----------
@@ -9655,7 +9656,8 @@ WantedBy=multi-user.target
       } else return send(400, { error: '未知的喊话方式' });
       audit('panel', '[talk] ' + cmd);
       const out = (await rcon.cmd(cmd)).trim();
-      return send(200, { cmd, out: out || '已发出（私聊只对方能看到，服务端不回文字）' });
+      const ok = !OP_FAIL_RE.test(out);
+      return send(200, { cmd, ok, out: out || '已发出（私聊只对方能看到，服务端不回文字）' });
     }
 
     // ---------- 搭把手：给某个玩家回血/喂食/解锁/传回出生点 ----------
@@ -9685,14 +9687,15 @@ WantedBy=multi-user.target
         if (act === 'rescue') cmds.unshift('effect give ' + n + ' minecraft:regeneration 6 4 true');
         audit('panel', '[assist] ' + act + ' ' + n);        // 先记账再执行：RCON 挂了也要留下"试过"的痕迹
         const outs = await rcon.run(cmds);
-        return send(200, { acted: cmds, out: outs.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行' });
+        const joined = outs.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行';
+        return send(200, { acted: cmds, ok: !OP_FAIL_RE.test(joined), out: joined });
       }
       if (!hasOwn(A, act)) return send(400, { error: '未知的帮助动作' });
       audit('panel', '[assist] ' + act + ' ' + n);
       const cmds = Array.isArray(A[act][0]) ? A[act][0] : [A[act][0]];
       const outs = await rcon.run(cmds);
-      return send(200, { cmd: cmds.join(' ; '), desc: A[act][1],
-        out: outs.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行' });
+      const joined = outs.map(s => String(s).trim()).filter(Boolean).join(' / ') || '已执行';
+      return send(200, { cmd: cmds.join(' ; '), desc: A[act][1], ok: !OP_FAIL_RE.test(joined), out: joined });
     }
     // ---------- 物品发放 / 没收：id 与数量都严格校验后再拼指令，避免从页面注入任意指令 ----------
     if (u.pathname === '/api/give' && req.method === 'POST') {
@@ -9998,7 +10001,7 @@ WantedBy=multi-user.target
       if (br) map[a] += ' ' + br;
       audit('panel', map[a]);
       const out = await rcon.cmd(map[a]);
-      const res = { cmd: map[a], out };
+      const res = { cmd: map[a], out, ok: !OP_FAIL_RE.test(String(out || '')) };
       // /ban 对"服务端不认识的离线名"会正常返回一句话而不抛异常；只有回读 banned-players.json
       // 才能知道到底封没封上。临时封禁尤其不能先排自动解封 —— 人没封上、任务却到点 pardon。
       if (a === 'ban') {
@@ -10010,6 +10013,7 @@ WantedBy=multi-user.target
             + '原样回文：' + String(out).replace(/\s+/g, ' ').slice(0, 160) });
         }
         if (!bannedNow) res.warn = '命令跑完了，但 banned-players.json 里没有 ' + n + ' —— 服务端可能不认这个名字，去「封禁列表」确认一眼。';
+        if (!bannedNow) res.ok = false;
       }
       if (a === 'ban' && tempMins) {
         const same = [];
@@ -10028,8 +10032,9 @@ WantedBy=multi-user.target
       if (a === 'op' || a === 'deop') {
         const still = json(path.join(SERVER_DIR, 'ops.json'), []).some(o => String(o.name).toLowerCase() === n.toLowerCase());
         res.isOp = still; res.want = a === 'op';
-        if (still !== (a === 'op')) res.warn = '命令跑完了，但 ops.json 没按预期变化 —— 这个大小写的名字在档案缓存里对应另一个 UUID，'
+        if (still !== (a === 'op')) { res.ok = false; res.warn = '命令跑完了，但 ops.json 没按预期变化 —— 这个大小写的名字在档案缓存里对应另一个 UUID，'
           + '/op 和 /deop 都碰不到它。要清掉盘上那条，去「安全」页用「从 ops.json 里摘掉」（面板会先备份、留审计）。';
+        }
       }
       return send(200, res);
     }
@@ -10066,8 +10071,8 @@ WantedBy=multi-user.target
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
       const bak = path.join(__dirname, 'config-history', 'ops-' + stamp + '.json');
       try { fs.copyFileSync(F, bak); } catch (e) { return send(500, { error: '备份 ops.json 失败，已取消不动原文件：' + e.message }); }
-      try { fs.writeFileSync(F, JSON.stringify(keep, null, 2) + '\n'); }
-      catch (e) { return send(500, { error: '写入失败（备份已在 ' + path.basename(bak) + '）：' + e.message }); }
+      // 先写到同目录临时文件再整体替换：写一半失败/进程被杀时，ops.json 不会变成半截 JSON。
+      if (!writeJsonSafe(F, keep)) return send(500, { error: '写入失败（备份已在 ' + path.basename(bak) + '）：ops.json 没被改动，请检查面板目录/服务端目录是否可写' });
       audit('panel', '[ops.json 直改] 摘掉 ' + n + ' 的 ' + hit.length + ' 条管理员记录（备份 ' + path.basename(bak)
         + '，剩下：' + (keep.map(o => o.name).join('/') || '一个都不剩') + '）');
       return send(200, { name: n, removed: hit.map(o => ({ name: o.name, uuid: o.uuid })), left: keep.map(o => o.name),
@@ -10195,7 +10200,13 @@ WantedBy=multi-user.target
           try {
             const dst = path.join(bak, x.rel.replace(/\//g, path.sep));
             fs.mkdirSync(path.dirname(dst), { recursive: true });
-            fs.renameSync(x.p, dst); moved.push(x.rel);
+            // 面板和服务端目录可能在不同分区（C:\ vs D:\）：rename 会 EXDEV，退化成复制 + 删源。
+            try { fs.renameSync(x.p, dst); }
+            catch (e5) {
+              if (e5.code !== 'EXDEV') throw e5;
+              fs.copyFileSync(x.p, dst); fs.unlinkSync(x.p);
+            }
+            moved.push(x.rel);
           } catch (e4) { failed.push(x.rel + '：' + e4.message); }
         }
       }
@@ -10224,8 +10235,11 @@ WantedBy=multi-user.target
       // 弹绿色「处理了 N 个」，看起来像都成功了。失败就明确 409（RCON 不可用时）/ 502，一条都没发出去。
       if (err) return send(rconDown ? 409 : 502, { error: '这一批没有发出去：' + err, done: [], failed: good, bad, rconDown });
       const done = good.map((nm, i) => nm + ': ' + String(outs[i] === undefined ? '' : outs[i]).trim()).concat(bad);
-      return send(200, { done, warn: outs.length !== good.length
-        ? ('只收到 ' + outs.length + ' / ' + good.length + ' 条回文，后面几条发没发出去不确定，去日志核对') : '' });
+      const rejected = good.filter((nm, i) => OP_FAIL_RE.test(String(outs[i] === undefined ? '' : outs[i])));
+      return send(200, { done, warn: [
+        outs.length !== good.length ? ('只收到 ' + outs.length + ' / ' + good.length + ' 条回文，后面几条发没发出去不确定，去日志核对') : '',
+        rejected.length ? ('服务端没接受这 ' + rejected.length + ' 个名字：' + rejected.slice(0, 8).join('、')) : ''
+      ].filter(Boolean).join('；') });
     }
     if (u.pathname === '/api/banip' && req.method === 'POST') {
       const b = await readBody(req);
@@ -10236,7 +10250,8 @@ WantedBy=multi-user.target
       if (!net.isIP(ip)) return send(400, { error: 'IP 格式不对' });
       const c = (b.action === 'pardon' ? 'pardon-ip ' : 'ban-ip ') + ip;
       audit('panel', c);
-      return send(200, { cmd: c, out: await rcon.cmd(c) });
+      const out = String(await rcon.cmd(c) || '').trim();
+      return send(200, { cmd: c, ok: !OP_FAIL_RE.test(out), out });
     }
 
     // ---------- 登录密码 ----------
@@ -10568,10 +10583,15 @@ WantedBy=multi-user.target
       else return send(400, { error: '未知预生成动作' });
       audit('panel', cmd);
       let out;
-      try { out = (await rcon.cmd(cmd)).trim(); } catch (e) { out = '(无返回：' + e.message + ')'; }
+      try { out = (await rcon.cmd(cmd)).trim(); }
+      catch (e2) {
+        // RCON 不通（服务端没开/没配 enable-rcon）不能回 200 让界面弹绿色"已执行"。
+        return send(e2 && e2.rconDown ? 409 : 502, { error: '预生成指令没发出去：' + String((e2 && e2.message) || e2).slice(0, 160), cmd, rconDown: !!(e2 && e2.rconDown) });
+      }
       let sel = '', prog = '';
-      try { sel = (await rcon.cmd('chunky selection')).trim(); prog = (await rcon.cmd('chunky progress')).trim(); } catch (e) {}
-      return send(200, { cmd, out: out || '(指令已执行，模组没回文字)', selection: sel, progress: prog });
+      try { sel = (await rcon.cmd('chunky selection')).trim(); prog = (await rcon.cmd('chunky progress')).trim(); } catch (e2) {}
+      const ok = !OP_FAIL_RE.test(out);
+      return send(200, { cmd, ok, out: out || '(指令已执行，模组没回文字)', selection: sel, progress: prog });
     }
     if (u.pathname === '/api/worldinfo') {
       const w = worldSpawn();
@@ -10606,7 +10626,7 @@ WantedBy=multi-user.target
         return send(200, { before: all.length, after: keep.length, dryRun: true,
           dropped: dropped.map(x => ({ name: x.name, uuid: x.uuid })),
           note: '这些条目的 UUID 在 world\\players\\data 里没有对应角色，可以删。删掉只影响「身份与名字」页显示谁有名字，不影响任何玩家数据。要删就再点一次确认。' });
-      fs.writeFileSync(p, JSON.stringify(keep, null, 2));
+      if (!writeJsonSafe(p, keep)) return send(500, { error: 'usercache.json 没写进去（面板目录/服务端目录不可写或文件读坏了），这次一条都没删。' });
       audit('panel', '清理名单缓存，删掉 ' + dropped.length + ' 条（' + dropped.map(x => x.name).join(',') + '）');
       return send(200, { before: all.length, after: keep.length, dropped: dropped.map(x => ({ name: x.name, uuid: x.uuid })),
         note: '已删 ' + dropped.length + ' 条。注意：此刻在线的玩家和以后新进服的人，服务器会自己把名字写回缓存，这是正常的。' });
@@ -11129,17 +11149,17 @@ WantedBy=multi-user.target
       const list = [];
       const walk = (d, rel) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const r = rel ? rel + '/' + e.name : e.name;
-        if (e.isDirectory()) walk(path.join(d, e.name), r);
-        else if (/\.(toml|json5|json|properties|conf|cfg|yacon)$/i.test(e.name)) {
-          const st = fs.statSync(path.join(d, e.name));
-          list.push({ rel: 'config/' + r, size: st.size, mtime: st.mtimeMs });
-        } } } catch (err) {} };
+        if (e.isDirectory()) { walk(path.join(d, e.name), r); continue; }
+        if (!e.isFile() || !/\.(toml|json5|json|properties|conf|cfg|yacon)$/i.test(e.name)) continue;
+        // 符号链接/刚被删掉的文件：逐个跳过，别让一个坏条目打断整个目录的列表。
+        try { const st = fs.lstatSync(path.join(d, e.name)); if (st.isFile()) list.push({ rel: 'config/' + r, size: st.size, mtime: st.mtimeMs }); } catch (e2) {}
+      } } catch (err) {} };
       walk(path.join(SERVER_DIR, 'config'), '');
       // 这几个文件必须和 safeConfigPath 的允许列表严格一致 —— 以前这里多列了 usercache.json，
       // 点它会得到"路径不在允许范围内"，等于界面上摆了个坏按钮
       for (const f of ['server.properties', 'ops.json', 'whitelist.json', 'banned-players.json', 'banned-ips.json']) {
         const p = path.join(SERVER_DIR, f);
-        if (fs.existsSync(p)) { const st = fs.statSync(p); list.push({ rel: f, size: st.size, mtime: st.mtimeMs }); }
+        try { const st = fs.lstatSync(p); if (st.isFile()) list.push({ rel: f, size: st.size, mtime: st.mtimeMs }); } catch (e) {}
       }
       return send(200, { files: list.sort((a, b) => a.rel.localeCompare(b.rel)) });
     }

@@ -2935,6 +2935,36 @@ process.on('unhandledRejection', crash);
       src.includes('^[a-z0-9_.-]+:[a-z0-9_:.') &&
       /sel\.value=''/.test(page.text),
     'marketStage 带 kind · 密码说明有原始文案复位 · 维度解析与校验支持模组命名空间');
+  let opReOk = false, opReInfo = '';
+  try {
+    const mm = src.match(/const OP_FAIL_RE = (\/[^\n]+\/[a-z]*);/);
+    if (mm) {
+      const re = new (require('vm').Script)(mm[1]).runInNewContext();
+      const goodNames = !re.test('Gave 1 [Stone] to Unknown') && !re.test('Teleported Steve to Player_Unknown')
+        && !re.test('Kicked Steve') && !re.test('Added Steve to the whitelist');
+      const badOut = re.test('No player was found') && re.test('No entity was found')
+        && re.test('Unknown or incomplete command') && re.test('That player does not exist');
+      opReOk = goodNames && badOut;
+      opReInfo = '成功回文误判=' + (!goodNames) + ' 失败回文漏判=' + (!badOut);
+    } else opReInfo = '没找到 OP_FAIL_RE';
+  } catch (e) { opReInfo = '解析失败 ' + e.message; }
+  ok('RCON 回文失败不再被弹成绿色成功：私聊/搭把手/封禁/解封IP/批量白名单/Chunky/控制台统一认失败，且不误伤叫 Unknown 的玩家',
+    opReOk &&
+      (src.match(/ok: !OP_FAIL_RE\.test\(joined\)/g) || []).length >= 2 &&
+      src.includes("ok: !OP_FAIL_RE.test(String(out || ''))") &&
+      src.includes("ok: !OP_FAIL_RE.test(String(cmdOut || ''))") &&
+      src.includes('服务端没接受这 ') && src.includes('预生成指令没发出去') &&
+      page.text.includes("if(ok)$('tktext').value='';") &&
+      page.text.includes('没发出去：') && page.text.includes('没执行成功：') &&
+      (page.text.match(/r\.ok!==false/g) || []).length >= 6 &&
+      page.text.includes("toast(msg,r.warn?'warn':(r.ok===false?'err':'ok'))"),
+    opReInfo + ' · 前端 ok 判断 ' + (page.text.match(/r\.ok!==false/g) || []).length + ' 处');
+  ok('跨盘移走忘名字文件有复制+删除兜底；配置列表跳过坏链接；名单缓存与 ops.json 原子写入',
+    src.includes("if (e5.code !== 'EXDEV') throw e5;") && src.includes('fs.copyFileSync(x.p, dst); fs.unlinkSync(x.p);') &&
+      src.includes('const dst = path.join(bak, x.rel.replace(') &&
+      src.includes("if (!e.isFile() || !/\\.(toml|json5|json|properties|conf|cfg|yacon)$/i.test(e.name)) continue;") &&
+      src.includes('writeJsonSafe(p, keep)') && src.includes('writeJsonSafe(F, keep)'),
+    'EXDEV 兜底、普通文件过滤、2 处原子写');
 
   // ---------- 3.0.0：这一轮是在真实浏览器里一屏一屏点出来的，下面每条都对应当初肉眼看到的一个错 ----------
   // ① 凭印象写的变量名。驾驶舱状态带一处就连环踩了三个：M / COUNTS / FBINFO 都不存在，

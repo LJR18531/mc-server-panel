@@ -2483,7 +2483,7 @@ async function runCmd(c){
   c=c||$('cin').value.trim();if(!c)return;if(!$('cin').value)$('cin').value=c;
   HIST.push(c);hi=HIST.length;
   const el=cxAdd(c),t0=Date.now();
-  try{const r=await post('/api/cmd',{cmd:c});cxDone(el,r.out||'(无输出)',Date.now()-t0,true);}
+  try{const r=await post('/api/cmd',{cmd:c});cxDone(el,r.out||'(无输出)',Date.now()-t0,r.ok!==false);}
   catch(e){cxDone(el,e.message,Date.now()-t0,false);toast(e.message,'err');}
   finally{chPush(c);}
 }
@@ -2644,7 +2644,7 @@ function gmSelNum(mode, name){const cur=GMV[Number(mode)];if(!cur)return '';
  return ` <select class="gmsel" title="点一下直接切这个人的游戏模式（人不在服上服务端会回 No player was found）" onchange="setGMOf('${jslit(name)}',this.value)">`
   +GMV.map((v,i)=>`<option value="${v}"${v===cur?' selected':''}>${GMCN[i]}</option>`).join('')+'</select>';}
 function gmSel(p){return gmSelNum(p.mode, p.name) || '<span class="hint">'+esc(p.modeName||p.mode||'?')+'</span>';}
-async function setGMOf(n,v){try{await post('/api/playerop',{op:'gamemode',target:n,v});toast(n+' → '+v,'ok');}catch(e){toast(e.message,'err');}loadOnline();}
+async function setGMOf(n,v){try{const r=await post('/api/playerop',{op:'gamemode',target:n,v});const ok=r.ok!==false;toast(ok?(n+' → '+v):('没改成：'+String(r.out||'').replace(/\s+/g,' ').slice(0,70)),ok?'ok':'err');}catch(e){toast(e.message,'err');}loadOnline();}
 // 在线玩家批量操作：动作模板全在后端写死，这里只收集"选中的名字 + 附加参数"。
 // 两步走：先发不带 confirm 的请求拿预览（后端会把将要发的指令原样列回来），确认后才真发。
 function bulkSel(){return [...document.querySelectorAll('.onSel:checked')].map(i=>i.value);}
@@ -2721,7 +2721,8 @@ setNames(players.map(p=>p.name));
 async function assist(a,n){
   const T={heal:'回血',feed:'喂饱',clear:'清状态效果',spawn:'拉回世界出生点',unlock:'解开登录锁定'};
   try{const r=await post('/api/assist',{name:n,action:a});
-    toast(T[a]+' '+n+'：'+String(r.out||r.desc||'已执行').slice(0,80),'ok');loadOnline();
+    const ok=r.ok!==false;
+    toast((ok?T[a]+' '+n+'：':'没执行成功：')+String(ok?(r.out||r.desc||'已执行'):(r.out||'服务端没有接受')).replace(/\s+/g,' ').slice(0,80),ok?'ok':'err');loadOnline();
   }catch(e){toast(T[a]+' 失败：'+e.message,'err');}
 }
 function showInvOf(n){$('invn').value=n;show('inv');}
@@ -2731,7 +2732,8 @@ const PLACT={wladd:'加入白名单',wlremove:'移出白名单',op:'设为管理
 async function plAct(a,n){
  if(a==='op'&&!confirm('把 '+n+' 设为管理员？\n\n注意：离线模式下 OP 号是高危目标，任何人改这个名字进服就能拿到指令权限，除非他先注册了登录密码。\n当前已设密码的管理员号见「安全」页体检。'))return;
  if(a==='ban'&&!confirm('封禁 '+n+'？他会立刻被踢，且再也进不来，直到你解封。'))return;
- try{const r=await post('/api/ban',{action:a,name:n});toast(PLACT[a]+' '+n+' → '+String(r.out||'已执行').replace(/\s+/g,' ').slice(0,70),'ok');
+ try{const r=await post('/api/ban',{action:a,name:n});const ok=r.ok!==false;
+  toast(PLACT[a]+' '+n+' → '+String(r.out||'已执行').replace(/\s+/g,' ').slice(0,70),ok?'ok':'err');
   // op/deop 会"回着成功、盘上没变"（离线服按名字算 UUID，大小写不同就是两个人），所以有 warn 必须顶出来
   if(r.warn){$('opout').style.display='block';$('opout').innerHTML='<span style="color:var(--err)">'+esc(r.warn)+'</span>';toast(r.warn,'err');}
   loadOnline();if(a==='wladd'||a==='wlremove')loadBans();if(a==='deop'||a==='op')loadOps();}catch(e){toast(e.message,'err');}}
@@ -2952,11 +2954,11 @@ async function banAct(){const a=$('ba').value,n=$('bn2').value.trim();
  if(a==='ban'&&!confirm('封禁 '+n+'？'+(tm?'\n\n'+tm+' 分钟后由面板自动发 pardon —— 那是一条一次性定时任务，面板那时候没在跑就不会执行（也不补跑），下面会一直挂着它的状态直到你处理。':'他会立刻被踢，且再也进不来，直到你解封。')))return;
  try{const r=await post('/api/ban',Object.assign({action:a,name:n,reason:$('brs').value},tm?{tempMin:+tm}:{}));
   const msg=r.cmd+' → '+(r.out||'ok').slice(0,70)+(r.unbanAt?'（'+new Date(r.unbanAt).toLocaleTimeString('zh-CN',{hour12:false})+' 自动解封）':'')+(r.warn?'；注意：'+r.warn:'');
-  toast(msg,r.warn?'warn':'ok');
+  toast(msg,r.warn?'warn':(r.ok===false?'err':'ok'));
   $('btemp').value='';loadBans();loadSec();}catch(e){toast(e.message,'err');}}
 async function cancelUnban(id,nm){if(!confirm('取消 '+nm+' 的自动解封？\n\n取消之后这个人就一直是封着的，要解封请手动点「解封名字」。'))return;
  try{await post('/api/jobs',{action:'delete',id});toast('已取消自动解封','ok');loadBans();}catch(e){toast(e.message,'err');}}
-async function pardonNow(nm){try{const r=await post('/api/ban',{action:'pardon',name:nm});toast(r.cmd+' → '+(r.out||'ok').slice(0,70)+(r.warn?'；注意：'+r.warn:''),r.warn?'warn':'ok');loadBans();}catch(e){toast(e.message,'err');}}
+async function pardonNow(nm){try{const r=await post('/api/ban',{action:'pardon',name:nm});toast(r.cmd+' → '+(r.out||'ok').slice(0,70)+(r.warn?'；注意：'+r.warn:''),r.warn?'warn':(r.ok===false?'err':'ok'));loadBans();}catch(e){toast(e.message,'err');}}
 async function bulkWl(a){const t=$('wlbulk').value.trim();if(!t)return toast('填名字','err');
  const cnt=t.split(/[\s,，、;；]+/).filter(Boolean).length;
  if(a==='remove'&&!confirm('把这 '+cnt+' 个名字全部移出白名单？\n\n（白名单开关本身在「设置」页，关着的时候名单存在也不拦人。）'))return;
@@ -2965,7 +2967,8 @@ async function bulkWl(a){const t=$('wlbulk').value.trim();if(!t)return toast('�
   $('fout').innerHTML=hl(lines.join('\n'));toast(r.warn?'处理完成，但有警告：'+r.warn:'处理了 '+(r.done||[]).length+' 个',r.warn?'warn':'ok');loadBans();}catch(e){toast(e.message,'err');}}
 async function ipAct(a){if(!$('bip').value.trim())return toast('输入 IP','err');
  if(a==='ban'&&!confirm('封禁 IP '+$('bip').value+'？\n\n注意：走内网穿透时所有朋友都是同一个出口 IP，封了等于把所有人一起挡在门外。\n除非你确定这个 IP 只属于要拦的那个人，否则请用「封禁名字」。'))return;
- try{const r=await post('/api/banip',{action:a,ip:$('bip').value});toast(r.cmd+' → '+(r.out||'ok').slice(0,70),'ok');loadBans();}catch(e){toast(e.message,'err');}}
+ try{const r=await post('/api/banip',{action:a,ip:$('bip').value});const ok=r.ok!==false;
+  toast(r.cmd+' → '+String(r.out||'ok').slice(0,70),ok?'ok':'err');loadBans();}catch(e){toast(e.message,'err');}}
 async function loadBans(){try{const r=await api('/api/bans'),s=await api('/api/status');
  $('wlon').textContent=s.whitelistOn?'开':'关';
  const tbl=(t,arr,cols)=>`<p class="hint" style="margin-top:var(--sp-3)"><b>${t}</b>（${arr.length}）</p>`+(arr.length?`<div class="tblock"><table class="srt"><tr>${cols.map(c=>`<th>${c[0]}</th>`).join('')}</tr>${arr.map(x=>`<tr>${cols.map(c=>`<td>${esc(x[c[1]])||'-'}</td>`).join('')}</tr>`).join('')}</table></div>`:'<p class="hint">还没有记录</p>');
@@ -3246,16 +3249,16 @@ async function loadGen(){
  }catch(e){$('wgrid').innerHTML='<p class="hint">'+esc(e.message)+'</p>';}}
 const ck=async a=>{
  if(a==='cancel'&&!confirm('取消预生成并删掉已保存的进度？\n\n已经生成好的区块本身不会消失，删掉的只是 Chunky 的续跑进度。'))return;
- try{const r=await post('/api/chunky',{action:a});$('ckout').style.display='block';
- $('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out+'\n'+r.selection+'\n'+r.progress);toast((r.out||'已执行').replace(/\s+/g,' ').slice(0,60),'ok');}catch(e){toast(e.message,'err');}};
-const ckRadius=async()=>{try{const r=await post('/api/chunky',{action:'radius',value:$('ckr').value});
- $('ckout').style.display='block';$('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out);toast('半径已设为 '+$('ckr').value,'ok');}catch(e){toast(e.message,'err');}};
-const ckShape=async()=>{try{const r=await post('/api/chunky',{action:'shape',value:$('ckshape').value});
- $('ckout').style.display='block';$('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out);toast('形状已设为 '+$('ckshape').value,'ok');}catch(e){toast(e.message,'err');}};
+ try{const r=await post('/api/chunky',{action:a});const ok=r.ok!==false;$('ckout').style.display='block';
+ $('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out+'\n'+r.selection+'\n'+r.progress);toast(ok?String(r.out||'已执行').replace(/\s+/g,' ').slice(0,60):('没执行成功：'+String(r.out||'').replace(/\s+/g,' ').slice(0,70)),ok?'ok':'err');}catch(e){toast(e.message,'err');}};
+const ckRadius=async()=>{try{const r=await post('/api/chunky',{action:'radius',value:$('ckr').value});const ok=r.ok!==false;
+ $('ckout').style.display='block';$('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out);toast(ok?'半径已设为 '+$('ckr').value:('没设成：'+String(r.out||'').replace(/\s+/g,' ').slice(0,70)),ok?'ok':'err');}catch(e){toast(e.message,'err');}};
+const ckShape=async()=>{try{const r=await post('/api/chunky',{action:'shape',value:$('ckshape').value});const ok=r.ok!==false;
+ $('ckout').style.display='block';$('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out);toast(ok?'形状已设为 '+$('ckshape').value:('没设成：'+String(r.out||'').replace(/\s+/g,' ').slice(0,70)),ok?'ok':'err');}catch(e){toast(e.message,'err');}};
 async function ckStart(){const rad=$('ckr').value||'?';
  if(!confirm('开始预生成？\n\n半径约 '+rad+'，这会连续占满 CPU 和磁盘 IO 几十分钟到几小时，期间服务器会明显卡顿 —— 朋友在线时别开。\n\n可以随时点「暂停并保存进度」打断，不会损坏存档。'))return;
- try{const r=await post('/api/chunky',{action:'start'});$('ckout').style.display='block';
-  $('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out+'\n'+r.progress);toast('已开始，进度在本页刷新','ok');loadGen();}catch(e){toast(e.message,'err');}}
+ try{const r=await post('/api/chunky',{action:'start'});const ok=r.ok!==false;$('ckout').style.display='block';
+  $('ckout').innerHTML=hl('> '+r.cmd+'\n'+r.out+'\n'+r.progress);toast(ok?'已开始，进度在本页刷新':('没开始：'+String(r.out||'').replace(/\s+/g,' ').slice(0,80)),ok?'ok':'err');if(ok)loadGen();}catch(e){toast(e.message,'err');}}
 const loadWd=async()=>{try{const r=await api('/api/watchdog');
  $('wdlog').innerHTML=r.lines.length?hl(r.lines.join('\n')):'还没有记录 —— 说明服务器没出现过「崩溃后被自动拉起」。';}catch(e){toast(e.message,'err');}};
 
@@ -4790,7 +4793,7 @@ PALCSS.textContent=`
 .palrow b{font-weight:600}
 .palrow i{font-style:normal;color:var(--dim);font-size:var(--fs-1)}`;
 document.head.appendChild(PALCSS);
-async function runCmdQuick(c){try{const r=await post('/api/cmd',{cmd:c});toast(c+' → '+String(r.out||'已执行').replace(/\s+/g,' ').slice(0,90),'ok');}catch(e){toast(e.message,'err');}}
+async function runCmdQuick(c){try{const r=await post('/api/cmd',{cmd:c});const ok=r.ok!==false;toast(c+' → '+String(r.out||'已执行').replace(/\s+/g,' ').slice(0,90),ok?'ok':'err');}catch(e){toast(e.message,'err');}}
 const PALACT=[
  ['启动游戏服','start 启动 开服 启动服务器',()=>{show('proc');srv('start');}],
  ['停止游戏服（会踢人）','stop 停止 关服 关闭服务器',()=>{show('proc');srv('stop');}],
@@ -5454,8 +5457,11 @@ async function sendTalk(){
   if(!text)return toast('要说的话是空的','err');
   try{
     const r=await post('/api/talk',{act:$('tkact').value,to:$('tkto').value.trim(),text});
-    $('tktext').value='';talkPreview();
-    toast('已发送：'+r.cmd,'ok');
+    const ok=r.ok!==false;
+    // 私聊对象不在线时服务端会回"No player was found"：以前照样清空输入框弹绿色已发送，消息白写了。
+    if(ok)$('tktext').value='';
+    talkPreview();
+    toast(ok?'已发送：'+r.cmd:'没发出去：'+String(r.out||'服务端没有接受').replace(/\s+/g,' ').slice(0,90),ok?'ok':'err');
   }catch(e){toast(e.message,'err');}
 }
 
