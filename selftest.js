@@ -689,10 +689,13 @@ process.on('unhandledRejection', crash);
   // 数据包：登录锁定护栏是 world 里的 file 包，回档会带走它 —— 服务器在跑时必须能查到它启用
   // 判据用"服务端在跑 **且这个面板自己的配置开了 RCON**"：干净安装指向空目录时，
   // 25575 可能被同一台机器上另一个真服占着 —— up 为真、自己却没配，发起查询只会炸 500。
-  const dpUp = up && (jsonOf(await req({ path: '/api/status', headers: A })) || {}).rconConfigured === true;
+  const dpSt = jsonOf(await req({ path: '/api/status', headers: A })) || {};
+  const dpUp = up && dpSt.rconConfigured === true;
   const dpj = jsonOf(await req({ path: '/api/datapacks', headers: A })) || {};
-  if (dpUp) ok('登录锁定护栏 mcpanel_auth_guard 在启用数据包里', dpj.guard === true, '启用：' + (dpj.enabled || []).join('、'));
-  else skip('登录锁定护栏 mcpanel_auth_guard 在启用数据包里', '游戏服没在跑（或这个面板指向的服务端没开 RCON），查不到运行中的数据包列表');
+  const authKind = (dpSt.caps && dpSt.caps.loginKind) || '';
+  if (dpUp) ok('登录护栏就位（Hyper Login 接管，或旧 login_pack 启用 mcpanel_auth_guard）', authKind === 'hyper' || dpj.guard === true,
+    '登录方式=' + (authKind || '未知') + ' · 启用数据包：' + (dpj.enabled || []).join('、'));
+  else skip('登录护栏就位（Hyper Login 接管，或旧 login_pack 启用 mcpanel_auth_guard）', '游戏服没在跑（或这个面板指向的服务端没开 RCON），查不到运行中的数据包列表');
 
   // ---- 最重要的不变量：任何响应里都不能出现 RCON 密码 ----
   const props = PROPS_TEXT;
@@ -5838,7 +5841,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
   else {
     // 面板进程自己写的状态文件不算"该随包走的东西"（它们在首次用到时才出现）。
     // 这里必须写死名单，不能拿"这台机器上正好存在"当判据 —— 干净安装上那些文件还没有，就会假红。
-    const STATE_OK = /(^|-)(state|jobs|baseline|provenance|doll-uuids|groups|auto|install|servers)\.json$|^(rcon-state|jobs|drill-state|mods-provenance|mods-baseline|doll-uuids|bot-groups|bots-auto|mods-install|servers)\.json$/;
+    const STATE_OK = /(^|-)(state|jobs|baseline|provenance|doll-uuids|groups|auto|install|servers|notes)\.json$|^(rcon-state|jobs|drill-state|mods-provenance|mods-baseline|doll-uuids|bot-groups|bots-auto|mods-install|servers)\.json$/;
     const refs = [...new Set([...src.matchAll(/path\.join\(__dirname,\s*'([^']+\.(?:bat|ps1|sh|js|json))'\)/g)].map(m => m[1]))]
       .filter(f => !/^\./.test(f) && !STATE_OK.test(f) &&
         !/panel\.(token|auth|config)|audit\.log|asset-build|selftest-last|config\.example|\.tmp$|notify\.json|^alerts\.json$|pq-vault\.json|pq-audit-checkpoints\.json/.test(f));
@@ -7090,6 +7093,40 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       page.text.includes('who:()=>{loadIdentity();loadNotes();}') && page.text.includes('await loadNotes(true);') &&
       page.text.includes('玩家备注：') && page.text.includes('jslit(n)') && page.text.includes('jslit(x.name)'),
     '身份页备注卡 + loadNotes/saveNote/noteEdit/noteDel/clearNoteForm/goNote + LOADERS.who + 玩家档案显示');
+  {
+    let iOk = false, iDetail = '';
+    try {
+      const nm = ('zzim' + process.pid).slice(0, 16);
+      const ex = await req({ path: '/api/notes/export', headers: A });
+      const ej = jsonOf(ex) || {};
+      const badImp = await req({ method: 'POST', path: '/api/notes/import', headers: A }, {});
+      const inNote = { name: nm, note: '导入备注\n第二行', tags: ['导入', '测试'], updatedAt: 1700000000000 };
+      const pv = await req({ method: 'POST', path: '/api/notes/import', headers: A },
+        { format: 'mcpanel-notes', version: 1, notes: [inNote, { name: '../x', note: 'bad' }] });
+      const pj = jsonOf(pv) || {};
+      const gBefore = jsonOf(await req({ path: '/api/notes', headers: A })) || {};
+      const noWrite = !(gBefore.notes || []).some(x => String(x.key).toLowerCase() === nm.toLowerCase());
+      const co = await req({ method: 'POST', path: '/api/notes/import', headers: A },
+        { format: 'mcpanel-notes', version: 1, notes: [inNote, { name: '../x', note: 'bad' }], confirm: true });
+      const cj = jsonOf(co) || {};
+      const saved = (cj.notes || []).find(x => String(x.key).toLowerCase() === nm.toLowerCase());
+      const du = await req({ method: 'POST', path: '/api/notes', headers: A }, { action: 'delete', name: nm });
+      iOk = ex.status === 200 && ej.format === 'mcpanel-notes' && Array.isArray(ej.notes) &&
+        badImp.status === 400 && pv.status === 200 && pj.dryRun === true &&
+        (pj.valid || []).length === 1 && (pj.skipped || []).length === 1 && noWrite &&
+        co.status === 200 && cj.imported === 1 && saved && saved.note === '导入备注\n第二行' &&
+        saved.tags.length === 2 && saved.updatedAt === 1700000000000 && du.status === 200;
+      iDetail = 'export=' + ex.status + ' 空导入=' + badImp.status + ' 预检=' + pv.status + '/' + (pj.valid || []).length +
+        '/' + (pj.skipped || []).length + ' 未落盘=' + noWrite + ' 确认=' + co.status + '/' + (cj.imported || 0) +
+        ' 更新时间=' + (saved ? saved.updatedAt : '-') + ' 清理=' + du.status;
+    } catch (e) { iDetail = '抛错 ' + e.message; }
+    ok('玩家备注导出/导入：预检不落盘、跳过非法条目、确认后按名字合并覆盖并保留原更新时间', iOk, iDetail);
+  }
+  ok('玩家备注增强接线：关键词/标签筛选、导出导入、在线玩家与命令面板显示备注、旧登录提示清理',
+    ['id="ntq"', 'id="nttagbar"', 'id="ntimport"', 'onclick="noteExport()"', 'function paintNotes()', 'function noteTagFilter(',
+      'function noteBadge(', 'noteBadge(p.name)', '备注 · ', 'goNote(x.name)', 'async function noteImport('].every(s => page.text.includes(s)) &&
+      !page.text.includes('左边是进服要输的登录指令') && !page.text.includes('旧 login_pack 会固定在 0 10000 0'),
+    'ntq/nttagbar/ntimport + paintNotes/noteTagFilter/noteBadge/noteExport/noteImport + 在线玩家/命令面板联动 + 旧登录文案已清理');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

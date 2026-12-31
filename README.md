@@ -171,7 +171,7 @@ Spigot / Bukkit / **Mohist / Arclight / Magma / Plazma** / 原版 / **Canvas（�
   这套是在 Linux 上用一个故意很怪的安装（中文服务端目录 + 中文世界名 + 老式 playerdata + 整合包另起名 + 面板与服务端不同目录）真跑验的。
 - 仍然适配不了的：`--world-dir`、多世界模组（MineForge 那类）改过的世界结构不在识别范围内；
   下面两页绑定具体实现，缺对应模组时会**明说"没检测到、需要装什么"**，而不是一屏静默失败的按钮。
-- 「登录密码管理」「假人」两页天生绑定具体实现：登录页只操作计分板 objectives「login」+ `/trigger login` 这一套，假人页要有带 `/player` 的假人模组。面板会按盘上证据（mods jar 名 / `world/datapacks` / `world/bot.rg.json`）报"已检测到什么"或"没检测到 + 这页需要什么"，**不会去猜别的模组接口**。
+- 「登录密码管理」「假人」两页天生绑定具体实现：登录页优先识别 Hyper Login（大写字母/数字/下划线、中文屏幕键盘，密码在存档命令存储 xhl），未检测到时才按旧 login_pack（计分板 objectives「login」+ `/trigger login`）处理；假人页要有带 `/player` 的假人模组。面板会按盘上证据（mods jar 名 / `world/datapacks` / `world/bot.rg.json`）报"已检测到什么"或"没检测到 + 这页需要什么"，**不会去猜别的模组接口**。
 - **jar 是 ZIP，面板自己读**（`zip-lite.js`，零依赖）：不要求系统里有 bsdtar / unzip —— Linux 默认的 GNU tar 读不了 ZIP，
   以前「重建物品库」在 Linux 上是死的。按 fd 懒读（不会为一个 `plugin.yml` 把 60MB 的包吞进内存）、支持 zip64、
   拒绝加密条目，并**防 zip-slip**（包里写 `../../` 不能把文件丢到解包目录外）。
@@ -210,7 +210,7 @@ Spigot / Bukkit / **Mohist / Arclight / Magma / Plazma** / 原版 / **Canvas（�
 
 ## 自检
 `node selftest.js`（或面板「安全」页的按钮）会把面板自己当外部请求打一遍：鉴权顺序、限流、跨站、目录穿越、
-机密不回显、两套主题的对比度、页面词法、无浏览器渲染断言…… 目前 668 项（
+机密不回显、两套主题的对比度、页面词法、无浏览器渲染断言…… 目前 671 项（
 **这套自检是"装机无关"的**：服务端目录问面板要，探针名字从 `ops.json`/`usercache.json` 现取，没有数据的那些条目判"如实跳过"而不是失败 ——
 新装好的机器上第一次跑就该是 0 失败（Windows 与 Linux 真机各跑过一遍）。
 **改面板代码请连这条一起跑**，并在 `CHANGELOG.md` 顶部加一条、升 `VERSION`。
@@ -219,3 +219,4 @@ Spigot / Bukkit / **Mohist / Arclight / Magma / Plazma** / 原版 / **Canvas（�
 **MIT + No Capture License（MITNC-1.1）**，全文见 `LICENSE`。MITNC 的 NC 指 **No Capture**（不是非商用）：非排除对象可自由使用、修改、分发和商用；对在公开成果上训练模型后限制公开研究、或把前沿能力只对特定对象开放的主体，不授予任何权利（含文本与数据挖掘）。条款按行为判定，停止相关行为并连续满足 30 天公开整改后可恢复授权。
 
 MITNC 属于 **source-available（源代码可用）** 许可证，不是 OSI 开源许可证；第三方依赖与上游代码仍沿用各自原许可证。此前按 MITNC-1.0 发布的版本仍适用当时的授权，当前及后续版本采用 MITNC-1.1。
+

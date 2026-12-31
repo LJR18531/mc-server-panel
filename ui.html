@@ -1097,7 +1097,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
     <div class="tdots"><i></i><i></i><i></i></div>
     <pre class="term" id="qcmd" style="margin:0;background:transparent;border:0;padding:0"></pre>
     <div class="row" style="margin-top:var(--sp-3)"><button class="b sm" onclick="copyQcmd()">复制这几行</button>
-     <span class="hint">左边是进服要输的登录指令，右边是脚本调用面板 API 的样子（令牌在 panel/panel.token，别贴到群里）</span></div>
+     <span class="hint">左边按当前登录方式显示（Hyper Login 用屏幕键盘，旧 login_pack 才用 /trigger）；右边是脚本调用面板 API 的样子（令牌在 panel/panel.token，别贴到群里）</span></div>
     <div id="qstat" style="margin-top:var(--sp-3)"></div></div>
    <div class="card" style="flex:1 1 280px;min-width:0"><h2><svg class="ic" aria-hidden="true"><use href="#i-pin"></use></svg> 推荐去处</h2>
     <p class="hint" style="margin-top:0">下面三个是平时最常翻的：谁从哪儿来、谁说了什么、哪里有风险。</p>
@@ -1418,14 +1418,15 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
     <button class="b go" onclick="loadProfile()">查档案</button>
     <span class="hint">读的是 <code>world\players\data\&lt;离线UUID&gt;.dat</code>，内容新鲜度取决于最后一次落盘（存盘/关服/自动保存都会写）。</span></div>
     <div id="pfout" style="margin-top:var(--sp-3)"></div></div>
-  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-idcard"></use></svg> 玩家备注 <span class="hact"><span class="pill" id="notesmeta">存面板目录</span><button class="b sm" onclick="loadNotes()">刷新</button></span></h2>
+  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-idcard"></use></svg> 玩家备注 <span class="hact"><span class="pill" id="notesmeta">存面板目录</span><button class="b sm" onclick="noteExport()">导出 JSON</button><label class="b sm" style="cursor:pointer">导入<input id="ntimport" type="file" accept=".json,application/json" style="display:none" onchange="noteImport(this)"></label><button class="b sm" onclick="loadNotes()">刷新</button></span></h2>
     <div class="row"><input id="ntname" list="nlist1" maxlength="16" autocomplete="off" style="width:170px" placeholder="玩家名（如 Steve）">
     <input id="nttags" placeholder="标签，用逗号分隔，最多 5 个" style="width:240px">
     <button class="b go" onclick="saveNote()">保存备注</button>
     <button class="b" onclick="clearNoteForm()">清空表单</button></div>
     <textarea id="ntnote" rows="2" maxlength="300" placeholder="备注（最多 300 字），例如：常驻建筑党 / 别给管理权限" style="width:100%;margin-top:var(--sp-2)"></textarea>
+    <div class="row" style="margin-top:var(--sp-3);align-items:center"><input id="ntq" autocomplete="off" placeholder="筛选玩家名 / 备注 / 标签" style="flex:1;min-width:200px" oninput="paintNotes()"><span id="nttagbar" class="row" style="gap:var(--sp-1)"></span></div>
     <div id="noteslist" class="scroll" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div>
-    <p class="hint">备注存在面板目录的 <code>player-notes.json</code>，不进游戏存档、也不影响游戏权限；在「玩家档案」里查这个人时会一并显示。</p></div>
+    <p class="hint">备注存在面板目录的 <code>player-notes.json</code>，不进游戏存档、也不影响游戏权限；在「玩家档案」、在线玩家页和 Ctrl+K 命令面板里都能看到。支持 JSON 导出/导入（先预检再按名字合并覆盖，不会删除未提到的备注）。</p></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-search"></use></svg> 反查：给一批名字，告诉你在不在存档里</h2>
     <div class="row"><input id="rvn" style="flex:1;min-width:300px" placeholder="空格或逗号分隔的玩家名">
     <button class="b go" onclick="doReverse()">反查</button></div>
@@ -2245,7 +2246,7 @@ async function refreshAlertsLive() {
   } catch (e) {}
 }
 every(15000, refreshAlertsLive);
-const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:loadOnline,vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadBack();loadDisk();restoreDoc();loadDrill();},jobs:loadJobsUI,gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
+const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadBack();loadDisk();restoreDoc();loadDrill();},jobs:loadJobsUI,gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
  // 模组页先出安装卡和已装列表；指纹要逐个读 60 个 jar，健康扫描要重扫日志，都推迟到首屏画完之后。
  // 这是 3.40 的性能优化：打开模组页先看得到东西，再让重活在后排跑。
 LOADERS.mod=()=>{loadMods();loadMarketStatus();loadParity();loadDp();loadAssets();
@@ -2718,8 +2719,9 @@ async function loadOnline(){try{const r=await api('/api/online');
  const players=r.players||[];
  // 8 秒轮询时，绝大多数轮次数据没变；整表重画会让滚动位置和焦点都跳一下。
  // 先用一份只含可见字段的签名挡住无变化的重绘，真正有人进出/掉血/换维度时才更新。
+ const pnotes=(typeof PNOTES!=='undefined'&&PNOTES)?PNOTES:{};
  const sig=JSON.stringify({off:!!r.offline,on:r.online,
-  ps:players.map(p=>[p.name,p.dim,p.pos,p.hp,p.food,p.lvl,p.gm,p.op,p.wl,p.locked,p.noSave,p.error])});
+  ps:players.map(p=>{const n=pnotes[String(p.name||'').toLowerCase()];return [p.name,p.dim,p.pos,p.hp,p.food,p.lvl,p.gm,p.op,p.wl,p.locked,p.noSave,p.error,n?[n.note||'',(n.tags||[]).join(','),n.updatedAt||0]:'']})});
  if(sig===ONLINE_SIG){$('oncnt').textContent=r.offline?'服务器未运行':('在线 '+r.online+' 人');return;}
  ONLINE_SIG=sig;ONLINEROWS=players;
  $('oncnt').textContent=r.offline?'服务器未运行':('在线 '+r.online+' 人');
@@ -2739,7 +2741,7 @@ setNames(players.map(p=>p.name));
    <span class="hint">一次最多 10 人；确认框会把要发的每一条指令列给你看</span>
   </div>
   <table class="srt"><tr><th style="width:26px"><input type="checkbox" onchange="bulkAll(this)" title="全选 / 全不选"></th><th>名字</th><th>维度</th><th>坐标</th><th>血量</th><th>饱食</th><th>等级</th><th>模式</th><th>操作</th></tr>
- ${r.players.map(p=>`<tr><td><input type="checkbox" class="onSel" value="${esc(p.name)}" onchange="bulkCount()"></td><td><b>${esc(p.name)}</b>${p.op?' <span class="tag y" title="在 ops.json 里：进服就是管理员">OP</span>':''}${p.locked?' <span class="tag r" title="登录未完成或被登录保护锁定（旧 login_pack 会固定在 0 10000 0）">未登录</span>':''}${p.noSave?' <span class="tag y" title="players/data 里没有这个名字对应的离线存档。假人的 UUID 是随机的，所以多半是假人；也可能是刚进服还没落盘的真人">假人/无存档</span>':''}${p.error?' <span class="tag y">读不到：'+esc(p.error)+'</span>':''}</td><td class="mono">${esc((p.dim||'').slice(0,22))}</td><td class="mono">${esc(pos3(p.pos))}</td><td>${esc(p.hp)}</td><td>${esc(p.food)}</td><td>${esc(p.lvl)}</td><td>${gmSel(p)}</td>
+ ${r.players.map(p=>`<tr><td><input type="checkbox" class="onSel" value="${esc(p.name)}" onchange="bulkCount()"></td><td><b>${esc(p.name)}</b>${typeof noteBadge==='function'?noteBadge(p.name):''}${p.op?' <span class="tag y" title="在 ops.json 里：进服就是管理员">OP</span>':''}${p.locked?' <span class="tag r" title="登录未完成或被临时锁定（服务器会把未登录玩家固定在虚空）">未登录</span>':''}${p.noSave?' <span class="tag y" title="players/data 里没有这个名字对应的离线存档。假人的 UUID 是随机的，所以多半是假人；也可能是刚进服还没落盘的真人">假人/无存档</span>':''}${p.error?' <span class="tag y">读不到：'+esc(p.error)+'</span>':''}</td><td class="mono">${esc((p.dim||'').slice(0,22))}</td><td class="mono">${esc(pos3(p.pos))}</td><td>${esc(p.hp)}</td><td>${esc(p.food)}</td><td>${esc(p.lvl)}</td><td>${gmSel(p)}</td>
  <td style="max-width:340px">${btn('背包',"showInvOf('"+jslit(p.name)+"')")}
   ${btn('回血',"assist('heal','"+jslit(p.name)+"')","go")}
   ${btn('喂饱',"assist('feed','"+jslit(p.name)+"')","go")}
@@ -2981,21 +2983,81 @@ async function doReverse(){if(!$('rvn').value.trim())return toast('先输入名�
  $('rvout').innerHTML=`<table class="srt"><tr><th>名字</th><th>离线 UUID</th><th>在存档里？</th><th>缓存名</th></tr>${r.results.map(x=>`<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.uuid||x.error||'')}</td><td>${x.inSave?'<span class="tag y">'+ico('check')+' 在</span>':'<span class="tag">不在</span>'}</td><td>${x.cachedAs?esc(x.cachedAs):'-'}</td></tr>`).join('')}</table>`;}catch(e){toast(e.message,'err');}}
 
 // ---------- 玩家备注 ----------
-let PNOTES={};
+let PNOTES={},PNOTES_ARR=[],PNOTES_LOADED=false,PNOTE_TAG='';
 function noteTags(tags){return (tags||[]).map(t=>'<span class="tag y">'+esc(t)+'</span>').join(' ');}
+function noteBadge(name){
+ const x=PNOTES[String(name||'').toLowerCase()];if(!x)return '';
+ const ts=x.tags||[];
+ const title=('玩家备注：'+(x.note||(ts.length?ts.join('、'):''))).replace(/\s+/g,' ').slice(0,160);
+ return ' <span style="cursor:pointer" title="'+esc(title)+'" onclick="goNote(\''+jslit(x.name)+'\')">'
+  +ts.slice(0,2).map(t=>'<span class="tag y">'+esc(t)+'</span>').join(' ')
+  +(ts.length>2?' <span class="tag">+'+(ts.length-2)+'</span>':'')
+  +(x.note?' <span class="tag">备注</span>':'')+'</span>';
+}
+function paintNotes(){
+ const box=$('noteslist');if(!box)return;
+ const qIn=$('ntq'),q=String(qIn?qIn.value:'').trim().toLowerCase(),tag=PNOTE_TAG;
+ const bar=$('nttagbar');
+ if(bar){
+  const tags=[];for(const x of PNOTES_ARR)for(const t of (x.tags||[]))if(!tags.includes(t))tags.push(t);
+  if(PNOTE_TAG&&!tags.includes(PNOTE_TAG))PNOTE_TAG='';
+  const h=tags.length?['<button class="b sm'+(PNOTE_TAG?'':' go')+'" onclick="noteTagFilter(\'\')">全部</button>']
+   .concat(tags.slice(0,24).map(t=>'<button class="b sm'+(t===PNOTE_TAG?' go':'')+'" onclick="noteTagFilter(\''+jslit(t)+'\')">'+esc(t)+'</button>')).join(' '):'';
+  if(bar.dataset.h!==h){bar.dataset.h=h;bar.innerHTML=h;}
+ }
+ if(!PNOTES_ARR.length){box.innerHTML=emptyBox('idcard','还没有玩家备注','在上面填玩家名、标签或备注就能存一条；只存在面板里，不改游戏存档。');return;}
+ const shown=PNOTES_ARR.filter(x=>{
+  if(PNOTE_TAG&&!(x.tags||[]).includes(PNOTE_TAG))return false;
+  if(!q)return true;
+  return ((x.name||'')+' '+(x.note||'')+' '+((x.tags||[]).join(' '))).toLowerCase().includes(q);
+ });
+ if(!shown.length){box.innerHTML='<p class="hint" style="margin:0">没有匹配的备注，换个关键词或点「全部」。</p>';return;}
+ box.innerHTML='<table class="srt"><tr><th>玩家</th><th>标签</th><th>备注</th><th style="width:145px">更新时间</th><th style="width:118px"></th></tr>'
+  +shown.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td>'+(x.tags&&x.tags.length?noteTags(x.tags):'<span class="hint">无</span>')+'</td>'
+   +'<td style="white-space:pre-wrap;word-break:break-word">'+(x.note?esc(x.note):'<span class="hint">无</span>')+'</td>'
+   +'<td class="mono" style="font-size:var(--fs-1)">'+(x.updatedAt?esc(dt(x.updatedAt)):'-')+'</td>'
+   +'<td style="white-space:nowrap"><button class="b sm" onclick="noteEdit(\''+jslit(x.name)+'\')">编辑</button> <button class="b sm dg" onclick="noteDel(\''+jslit(x.name)+'\')">删除</button></td></tr>').join('')+'</table>';
+}
+function noteTagFilter(t){PNOTE_TAG=String(t||'');paintNotes();}
 async function loadNotes(silent){
  try{const r=await api('/api/notes');const arr=Array.isArray(r.notes)?r.notes:[];
   PNOTES={};for(const x of arr)PNOTES[String(x.key||x.name||'').toLowerCase()]=x;
+  PNOTES_ARR=arr;PNOTES_LOADED=true;
   const meta=$('notesmeta');if(meta)meta.textContent=r.bad?'文件读不出来':'共 '+arr.length+' 条';
   const box=$('noteslist');if(!box)return;
-  if(r.bad){box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(r.note||'player-notes.json 读不出来')+'</p>';return;}
-  if(!arr.length){box.innerHTML=emptyBox('idcard','还没有玩家备注','在上面填玩家名、标签或备注就能存一条；只存在面板里，不改游戏存档。');return;}
-  box.innerHTML='<table class="srt"><tr><th>玩家</th><th>标签</th><th>备注</th><th style="width:145px">更新时间</th><th style="width:118px"></th></tr>'
-   +arr.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td>'+(x.tags&&x.tags.length?noteTags(x.tags):'<span class="hint">无</span>')+'</td>'
-    +'<td style="white-space:pre-wrap;word-break:break-word">'+(x.note?esc(x.note):'<span class="hint">无</span>')+'</td>'
-    +'<td class="mono" style="font-size:var(--fs-1)">'+(x.updatedAt?esc(dt(x.updatedAt)):'-')+'</td>'
-    +'<td style="white-space:nowrap"><button class="b sm" onclick="noteEdit(\''+jslit(x.name)+'\')">编辑</button> <button class="b sm dg" onclick="noteDel(\''+jslit(x.name)+'\')">删除</button></td></tr>').join('')+'</table>';
+  if(r.bad){PNOTES_ARR=[];if($('nttagbar')){$('nttagbar').innerHTML='';$('nttagbar').dataset.h='';}box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(r.note||'player-notes.json 读不出来')+'</p>';return;}
+  paintNotes();
  }catch(e){if(silent)return;const box=$('noteslist');if(box)box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(e.message)+'</p>';toast(e.message,'err');}
+}
+function noteExport(){
+ const payload={format:'mcpanel-notes',version:1,exportedAt:Date.now(),notes:PNOTES_ARR.map(x=>({name:x.name,note:x.note||'',tags:(x.tags||[]).slice(),updatedAt:x.updatedAt||0}))};
+ const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+ const a=document.createElement('a'),u=URL.createObjectURL(blob);
+ a.href=u;a.download='player-notes-'+new Date().toISOString().slice(0,10)+'.json';
+ document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
+ toast('已导出 '+payload.notes.length+' 条玩家备注','ok');
+}
+async function noteImport(input){
+ const f=input&&input.files&&input.files[0];if(!f)return;
+ try{
+  if(f.size>2*1024*1024)throw new Error('文件太大（最多 2MB）');
+  const text=await f.text();let data;
+  try{data=JSON.parse(text);}catch(e){throw new Error('不是有效的 JSON 文件');}
+  const pj=(await post('/api/notes/import',data))||{};
+  if(!pj.dryRun)throw new Error('服务端没有返回预检结果');
+  const total=Number(pj.total||0),valid=Array.isArray(pj.valid)?pj.valid.length:0,over=Number(pj.overwrite||0),sk=Array.isArray(pj.skipped)?pj.skipped.length:0;
+  if(!valid){toast('没有可导入的有效备注'+(sk?'（跳过 '+sk+' 条）':''),'err');return;}
+  const sample=(pj.valid||[]).slice(0,5).map(x=>'  · '+x.name+(x.tags&&x.tags.length?' ['+x.tags.join('/')+']':'')).join('\n');
+  if(!confirm('即将导入 '+valid+' 条备注（共 '+total+' 条）：覆盖已有 '+over+' 条，新增 '+(valid-over)+' 条'+(sk?'，跳过无效 '+sk+' 条':'')+'。\n\n'+sample+((pj.valid||[]).length>5?'\n  …':'')+'\n\n只合并覆盖本次提到的玩家，不会删除其它备注。确认导入？'))return;
+  const reqBody = data && typeof data === 'object' && !Array.isArray(data)
+   ? { format: data.format, version: data.version, notes: data.notes, confirm: true } : data;
+  const r = await post('/api/notes/import', reqBody);
+  PNOTES={};for(const y of (r.notes||[]))PNOTES[String(y.key||y.name||'').toLowerCase()]=y;
+  PNOTES_ARR=Array.isArray(r.notes)?r.notes:[];
+  await loadNotes(true);
+  toast('已导入 '+r.imported+' 条备注（覆盖 '+r.overwrite+' 条）','ok');
+ }catch(e){toast(e.message||'导入失败','err');}
+ finally{if(input)input.value='';}
 }
 function noteEdit(name){
  const x=PNOTES[String(name||'').toLowerCase()];if(!x)return;
@@ -4970,13 +5032,17 @@ function goProfile(n){ show('inv'); const el=$('pfn'); if(el){el.value=n;loadPro
 async function palPlayers(){
   if(PALP_DONE)return; PALP_DONE=true;
   try{
-    const [v, ids] = await Promise.all([api('/api/visits?days=45'), api('/api/identity').catch(()=>({rows:[]}))]);
+    const [v, ids] = await Promise.all([api('/api/visits?days=45'), api('/api/identity').catch(()=>({rows:[]})), loadNotes(true).catch(()=>{})]);
     const by = {};
     (v.visitors||[]).forEach(x=>{ if(x&&x.name) by[x.name.toLowerCase()]={name:x.name,x}; });
     (ids.rows||[]).forEach(r=>{ if(r&&r.name){const k=r.name.toLowerCase(); by[k]=by[k]||{name:r.name}; by[k].op=by[k].op||r.isOp;} });
-    PALP=Object.values(by).map(({name,x,op})=>['玩家 · '+name,
+    const players = Object.values(by).map(({name,x,op})=>['玩家 · '+name,
       (op?'管理员 ':'')+(x?('在线 '+dur(x.onlineSec)+' · 进'+x.joins+'次'):'只在名字缓存里'),
       ()=>goProfile(name)]);
+    const notes = Object.values(PNOTES).map(x=>['备注 · '+x.name,
+      ('玩家备注 note '+(x.tags||[]).join(' ')+' '+String(x.note||'').replace(/\s+/g,' ')).trim().slice(0,110) || '玩家备注',
+      ()=>goNote(x.name)]);
+    PALP=players.concat(notes);
     if(palEl&&palEl.classList.contains('on'))palRender();
   }catch(e){PALP_DONE=false;}
 }
