@@ -11700,7 +11700,11 @@ WantedBy=multi-user.target
       }
       return send(200, cachedIntegrity());
     }
-    if (u.pathname === '/api/datapacks') return send(200, await refreshDatapacks(u.searchParams.get('fresh') === '1'));
+    if (u.pathname === '/api/datapacks') {
+      const dpNow = await refreshDatapacks(u.searchParams.get('fresh') === '1');
+      const loginKind = capabilityCached().loginKind || '';
+      return send(200, Object.assign({}, dpNow, { loginKind, guardNeeded: loginKind !== 'hyper' }));
+    }
     // 原版附魔 id + 中文名：id 列表来自 unlimited-enchantments 覆盖的 43 个 json（和 26.3 原版逐个比过，只差 max_level），
     // 中文名取自 26.3 客户端资产索引里的 zh_cn，不是手写对照表。
     if (u.pathname === '/api/enchants') {

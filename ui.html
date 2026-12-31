@@ -1418,7 +1418,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
     <button class="b go" onclick="loadProfile()">查档案</button>
     <span class="hint">读的是 <code>world\players\data\&lt;离线UUID&gt;.dat</code>，内容新鲜度取决于最后一次落盘（存盘/关服/自动保存都会写）。</span></div>
     <div id="pfout" style="margin-top:var(--sp-3)"></div></div>
-  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-idcard"></use></svg> 玩家备注 <span class="hact"><span class="pill" id="notesmeta">存面板目录</span><button class="b sm" onclick="noteExport()">导出 JSON</button><label class="b sm" style="cursor:pointer">导入<input id="ntimport" type="file" accept=".json,application/json" style="display:none" onchange="noteImport(this)"></label><button class="b sm" onclick="loadNotes()">刷新</button></span></h2>
+  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-idcard"></use></svg> 玩家备注 <span class="hact"><span class="pill" id="notesmeta">存面板目录</span><button class="b sm" onclick="noteExport()">导出 JSON</button><button class="b sm" onclick="$('ntimport').click()">导入 JSON</button><input id="ntimport" type="file" accept=".json,application/json" style="display:none" onchange="noteImport(this)"><button class="b sm" onclick="loadNotes()">刷新</button></span></h2>
     <div class="row"><input id="ntname" list="nlist1" maxlength="16" autocomplete="off" style="width:170px" placeholder="玩家名（如 Steve）">
     <input id="nttags" placeholder="标签，用逗号分隔，最多 5 个" style="width:240px">
     <button class="b go" onclick="saveNote()">保存备注</button>
@@ -1728,7 +1728,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <div id="assetbox" style="margin-top:var(--sp-2)"></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-layers"></use></svg> 启用的数据包</h2>
   <div class="row"><button class="b" onclick="loadDp(1)">重新查</button><span class="hint" id="dpmeta"></span></div>
-  <p class="hint"><code>mcpanel_auth_guard</code>（登录试 5 次踢人）住在 <code>world\datapacks</code>，跟存档走 —— 回档会把它带走，所以这里单独列出来；没启用时「安全」页会报红。</p>
+  <p class="hint"><code>mcpanel_auth_guard</code>（旧 login_pack 的登录试 5 次踢人护栏）住在 <code>world\datapacks</code>，跟存档走 —— 回档会把它带走，所以这里单独列出来；Hyper Login 由模组自己锁定，不依赖它；仍在使用旧 login_pack 时没启用会报红。</p>
   <div id="dptbl" style="margin-top:var(--sp-2)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-error"></use></svg> 这次启动谁在报错（模组健康）</h2>
   <div class="row"><button class="b" onclick="loadModHealth()">重新扫描</button>
@@ -3023,6 +3023,7 @@ async function loadNotes(silent){
  try{const r=await api('/api/notes');const arr=Array.isArray(r.notes)?r.notes:[];
   PNOTES={};for(const x of arr)PNOTES[String(x.key||x.name||'').toLowerCase()]=x;
   PNOTES_ARR=arr;PNOTES_LOADED=true;
+  if(typeof PALP_PLAYERS!=='undefined'&&PALP_DONE){PALP=PALP_PLAYERS.concat(palNoteItems());if(palEl&&palEl.classList.contains('on'))palRender();}
   const meta=$('notesmeta');if(meta)meta.textContent=r.bad?'文件读不出来':'共 '+arr.length+' 条';
   const box=$('noteslist');if(!box)return;
   if(r.bad){PNOTES_ARR=[];if($('nttagbar')){$('nttagbar').innerHTML='';$('nttagbar').dataset.h='';}box.innerHTML='<p class="hint" style="color:var(--err);margin:0">'+esc(r.note||'player-notes.json 读不出来')+'</p>';return;}
@@ -3085,7 +3086,14 @@ async function saveNote(){
   await loadNotes(true);toast('已保存 '+name+' 的备注','ok');
  }catch(e){toast(e.message,'err');}
 }
-function goNote(name){show('who');const el=$('ntname');if(el){el.value=name;const n=$('ntnote');if(n){n.focus();n.scrollIntoView({block:'center'});}}}
+function goNote(name){
+ show('who');
+ const x=PNOTES[String(name||'').toLowerCase()];
+ const el=$('ntname');if(el)el.value=x?x.name:name;
+ const tg=$('nttags'),nt=$('ntnote');
+ if(tg)tg.value=x?(x.tags||[]).join('，'):'';
+ if(nt){nt.value=x?(x.note||''):'';nt.focus();nt.scrollIntoView({block:'center'});}
+}
 
 // ---------- 封禁 ----------
 async function banAct(){const a=$('ba').value,n=$('bn2').value.trim();
@@ -3270,6 +3278,7 @@ async function restoreDoc() {
     const b = await api('/api/backups');
     // 数据包状态要单独查一次（服务端缓存 45 秒）：查不到就当"未知"，不能在清单里假称护栏在位
     const dp = await api('/api/datapacks').catch(() => ({}));
+    const dpHyper = dp.loginKind === 'hyper';
     const snaps = (b.snapshots || []).slice().sort(), zips = (b.zips || []).slice().sort((x, y) => y.mtime - x.mtime);
     const W = (b.dirs && b.dirs.world) || 'world', BK = (b.dirs && b.dirs.backups) || 'backups', SRV = (b.dirs && b.dirs.server) || '.';
     const CMDS = [];
@@ -3293,16 +3302,26 @@ async function restoreDoc() {
     h += '<li><b>先别急着开服。</b>确认 <code>server.properties</code> 的 <code>level-name</code> 还是 <code>' + esc((SLAST && SLAST.worldName) || 'world')
       + '</code>，再确认恢复出来的目录里有 <code>level.dat</code> 和 <code>region\\</code>。然后开服、进服看出生点和背包对不对。</li>';
     h += '<li><b>两套同时坏的概率很低</b>（快照跟世界走、tar.gz 在另一个目录）。真到那一步，还可以只从 <code>world.坏了-*</code> 里捞单个区域文件：<code>region\\r.<x>.<z>.mca</code> 按坐标能定位到人常在的那片。</li>';
-    h += '<li><b>回档/换存档之后，先查数据包再开服。</b><code>mcpanel_auth_guard</code>（登录试 5 次踢人）和登录模组自己的包都住在 '
-      + '<code>world\\datapacks</code> 里，跟的是存档不是服务器：拿旧档覆盖回来，护栏就跟着没了，公网那个地址上立刻变成「可以无限次试密码」。'
-      + '现在这一份的启用状态：<b>' + (dp.guard === null ? '<span style="color:var(--warn)">面板还没查到</span>'
-        : dp.guard ? '<span style="color:var(--ok)">在（' + esc((dp.enabled || []).join('、')) + '）</span>'
-        : '<span style="color:var(--err)">不在 —— 启用的只有 ' + esc((dp.enabled || []).join('、')) + '</span>') + '</b>。'
-      + '补回来：控制台执行 ' + code('datapack enable "file/mcpanel_auth_guard" first') + ' 再 ' + code('reload')
-      + '（world 里的包默认排在最后，不加 <code>first</code> 会被登录模组的同名 tag 盖掉）。'
-      + '附魔那两个包（super-enchants / unlimited-enchantments）是 <code>server\\mods</code> 里的 jar，不跟着存档走，但要记得 <code>mods_disabled\\</code> 里停着的几个不是坏了，是我判定后主动停用的。</li>';
-    h += '<li><b>密码和玩家数据在存档里，不在配置里。</b>登录密码是记分板数据，落在 <code>world\\data\\minecraft\\scoreboard.dat</code>；'
-      + '玩家背包/进度/统计在 <code>world\\players\\</code> 和 <code>world\\data\\</code>。所以「回档到最初但要留现在的密码本」就得把这几样单独搬过去，'
+    if (dpHyper) {
+      h += '<li><b>回档/换存档之后，确认 Hyper Login 组件还在。</b>当前登录由 <b>Hyper Login</b> 接管，不再依赖旧 <code>mcpanel_auth_guard</code>；它的数据包与登录数据跟着存档走。'
+        + '现在启用中的数据包：<b>' + (dp.guard === null ? '<span style="color:var(--warn)">面板还没查到</span>'
+          : '<span style="color:var(--ok)">' + esc((dp.enabled || []).join('、')) + '</span>') + '</b>。'
+        + '如果进服没弹出屏幕键盘，重启服务端或执行 ' + code('reload') + ' 后查「模组」页 Hyper Login 是否加载。'
+        + '附魔那两个包（super-enchants / unlimited-enchantments）是 <code>server\\mods</code> 里的 jar，不跟着存档走，但要记得 <code>mods_disabled\\</code> 里停着的几个不是坏了，是我判定后主动停用的。</li>';
+    } else {
+      h += '<li><b>回档/换存档之后，先查数据包再开服。</b><code>mcpanel_auth_guard</code>（登录试 5 次踢人）和登录模组自己的包都住在 '
+        + '<code>world\\datapacks</code> 里，跟的是存档不是服务器：拿旧档覆盖回来，护栏就跟着没了，公网那个地址上立刻变成「可以无限次试密码」。'
+        + '现在这一份的启用状态：<b>' + (dp.guard === null ? '<span style="color:var(--warn)">面板还没查到</span>'
+          : dp.guard ? '<span style="color:var(--ok)">在（' + esc((dp.enabled || []).join('、')) + '）</span>'
+          : '<span style="color:var(--err)">不在 —— 启用的只有 ' + esc((dp.enabled || []).join('、')) + '</span>') + '</b>。'
+        + '补回来：控制台执行 ' + code('datapack enable "file/mcpanel_auth_guard" first') + ' 再 ' + code('reload')
+        + '（world 里的包默认排在最后，不加 <code>first</code> 会被登录模组的同名 tag 盖掉）。'
+        + '附魔那两个包（super-enchants / unlimited-enchantments）是 <code>server\\mods</code> 里的 jar，不跟着存档走，但要记得 <code>mods_disabled\\</code> 里停着的几个不是坏了，是我判定后主动停用的。</li>';
+    }
+    h += '<li><b>密码和玩家数据在存档里，不在配置里。</b>'
+      + (dpHyper ? 'Hyper Login 密码在 <code>world\\data\\minecraft\\command_storage.dat</code> 的 xhl 命令存储里，面板从盘上只读解析'
+        : '登录密码是记分板数据，落在 <code>world\\data\\minecraft\\scoreboard.dat</code>')
+      + '；玩家背包/进度/统计在 <code>world\\players\\</code> 和 <code>world\\data\\</code>。所以「回档到最初但要留现在的密码本」就得把这几样单独搬过去，'
       + '而不是整目录覆盖 —— 已注册过密码的人现在能在面板「密码」页查到。</li>';
     h += '</ol>';
     if (!b.git) h += '<p class="hint" style="color:var(--err)">面板现在找不到 git 可执行文件 —— 那第 4 步做不了，只能靠 tar.gz。去「备份」页顶部看 git 状态。</p>';
@@ -4528,10 +4547,15 @@ async function snapIntegrity(){if(!confirm('把当前 server\\mods 里每个 jar
  catch(e){alert('失败：'+e.message);}}
 async function loadDp(fresh){try{const r=await api('/api/datapacks'+(fresh?'?fresh=1':''));
  const chip=x=>`<span class="chip${/mcpanel_auth_guard/.test(x)?' on':''}" title="${esc(x)}">${esc(x)}</span>`;
+ const hl=r.loginKind==='hyper';
  $('dpmeta').textContent='查于 '+dt(r.at)+(r.error?' · RCON 失败':'');
  $('dptbl').innerHTML=(r.guard===null
     ? `<p style="color:var(--warn)">查不到数据包状态${r.error?'（'+esc(r.error)+'）':'（服务端没回可解析的内容）'}——开服后再查。</p>`
-    : r.guard?`<p style="color:var(--ok)">${ico('check','ic ok')} 登录锁定护栏 <b>mcpanel_auth_guard</b> 在启用列表里。</p>`
+    : hl
+      ? (r.guard
+        ? `<p style="color:var(--ok)">${ico('check','ic ok')} 当前由 <b>Hyper Login</b> 接管登录锁定，不依赖 <b>mcpanel_auth_guard</b>；旧的 mcpanel_auth_guard 仍在启用列表里，可在停服后移走。</p>`
+        : `<p style="color:var(--ok)">${ico('check','ic ok')} 当前由 <b>Hyper Login</b> 接管登录锁定，不依赖 <b>mcpanel_auth_guard</b>。</p>`)
+      : r.guard?`<p style="color:var(--ok)">${ico('check','ic ok')} 登录锁定护栏 <b>mcpanel_auth_guard</b> 在启用列表里。</p>`
       :`<p style="color:var(--err)">${ico('error','ic er')} <b>mcpanel_auth_guard 没启用！</b>现在等于谁都能在公网地址上无限次试密码。执行 datapack enable "file/mcpanel_auth_guard" first 再 reload。</p>`)+
   `<div>${(r.enabled||[]).map(chip).join(' ')}</div>`
   +(r.available&&r.available.length?`<p class="hint" style="margin-top:var(--sp-2)">未启用：${r.available.map(esc).join('、')}</p>`:'')
@@ -5027,7 +5051,12 @@ function palRender(){
   palSel=0;palPaint();
 }
 // 命令面板里直接搜人：输入名字 → 回车跳到档案页并把这个人查出来（"这个人是谁"是最高频动作）
-let PALP=[], PALP_DONE=false;
+let PALP=[], PALP_DONE=false, PALP_PLAYERS=[];
+function palNoteItems(){
+  return Object.values(PNOTES).map(x=>['备注 · '+x.name,
+    ('玩家备注 note '+(x.tags||[]).join(' ')+' '+String(x.note||'').replace(/\s+/g,' ')).trim().slice(0,110) || '玩家备注',
+    ()=>goNote(x.name)]);
+}
 function goProfile(n){ show('inv'); const el=$('pfn'); if(el){el.value=n;loadProfile();} }
 async function palPlayers(){
   if(PALP_DONE)return; PALP_DONE=true;
@@ -5036,13 +5065,10 @@ async function palPlayers(){
     const by = {};
     (v.visitors||[]).forEach(x=>{ if(x&&x.name) by[x.name.toLowerCase()]={name:x.name,x}; });
     (ids.rows||[]).forEach(r=>{ if(r&&r.name){const k=r.name.toLowerCase(); by[k]=by[k]||{name:r.name}; by[k].op=by[k].op||r.isOp;} });
-    const players = Object.values(by).map(({name,x,op})=>['玩家 · '+name,
+    PALP_PLAYERS=Object.values(by).map(({name,x,op})=>['玩家 · '+name,
       (op?'管理员 ':'')+(x?('在线 '+dur(x.onlineSec)+' · 进'+x.joins+'次'):'只在名字缓存里'),
       ()=>goProfile(name)]);
-    const notes = Object.values(PNOTES).map(x=>['备注 · '+x.name,
-      ('玩家备注 note '+(x.tags||[]).join(' ')+' '+String(x.note||'').replace(/\s+/g,' ')).trim().slice(0,110) || '玩家备注',
-      ()=>goNote(x.name)]);
-    PALP=players.concat(notes);
+    PALP=PALP_PLAYERS.concat(palNoteItems());
     if(palEl&&palEl.classList.contains('on'))palRender();
   }catch(e){PALP_DONE=false;}
 }

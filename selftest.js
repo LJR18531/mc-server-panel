@@ -4843,7 +4843,10 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       /if \(hcMods\.length\) modEnabled = hcCfg\.exists/.test(src) && /require_proxy_protocol/.test(src) &&
       page.text.includes("kind==='hyper'") && page.text.includes('大写字母 A-Z') && page.text.includes('require_proxy_protocol=') &&
       page.text.includes('26.3 自动修复后安装') && page.text.includes("r.backend==='hyper'") &&
-      page.text.includes("loginKind==='hyper'") && page.text.includes("show('pw')") &&
+      page.text.includes("loginKind==='hyper'") && page.text.includes("const hl=r.loginKind==='hyper'") &&
+      page.text.includes('当前由 <b>Hyper Login</b> 接管登录锁定') && page.text.includes("const dpHyper = dp.loginKind === 'hyper'") &&
+      src.includes("guardNeeded: loginKind !== 'hyper'") && page.text.includes('onclick="$(\'ntimport\').click()"') &&
+      page.text.includes("show('pw')") &&
       !/被 login_pack 锁在 0 10000 0/.test(page.text) &&
       !/scoreboard players list login_password/.test(page.text) &&
     'authBackendInfo / hyper 分支 / securityChecks 分支 / HAProxyCompat 配置状态 / 页面适配都在');
