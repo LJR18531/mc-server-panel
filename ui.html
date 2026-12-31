@@ -849,6 +849,16 @@ nav button.pinned{font-weight:600}
   border:1px solid var(--line2);border-radius:var(--r-field);padding:var(--sp-2) var(--sp-3)}
 .cx-pl{color:var(--faint);font-size:var(--fs-1);line-height:var(--lh-1);font-weight:600;flex:none}
 .cx-pv code{font-family:var(--mono);font-size:var(--fs-1);color:var(--txt2);word-break:break-all;min-width:0}
+/* 喊话的私聊对象：在线玩家候选下拉（宽度自适应名字，不把整行撑开） */
+.tkm{position:absolute;left:0;top:calc(100% + 4px);z-index:40;min-width:100%;width:max-content;max-width:340px;max-height:260px;overflow:auto;
+ background:var(--surface);border:1px solid var(--line2);border-radius:var(--r-field);padding:var(--sp-1);
+ box-shadow:0 14px 32px -20px rgba(0,0,0,.55)}
+.tkm .tkh{padding:4px 8px;color:var(--faint);font-size:var(--fs-1)}
+.tkm .tko{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);padding:6px 8px;border-radius:6px;
+ cursor:pointer;font-size:var(--fs-1);color:var(--txt);white-space:nowrap}
+.tkm .tko:hover,.tkm .tko.sel{background:var(--acc-soft)}
+.tkm .tko .tkmeta{color:var(--ok);font-size:var(--fs-1)}
+.tkm .tke{padding:6px 8px;color:var(--faint);font-size:var(--fs-1);line-height:var(--lh-1)}
 /* 命令宏：一行一个，名称 + 指令预览 + 执行/填入/删除 */
 .macrow{display:flex;gap:var(--sp-3);align-items:center;padding:var(--sp-2) var(--sp-3);border:1px solid var(--line);
   border-radius:var(--r-field);background:var(--surface2);margin-bottom:var(--sp-2)}
@@ -1154,7 +1164,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <div id="cpre"></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-chat"></use></svg> 喊话（不用记指令）</h2>
   <div class="row"><select id="tkact"><option value="say">全服广播 say</option><option value="tell">私聊某人 tell</option><option value="me">动作 /me</option></select>
-   <input id="tkto" placeholder="私聊对象名字" style="width:150px;display:none">
+   <span id="tktoWrap" style="position:relative;display:none"><input id="tkto" placeholder="搜索在线玩家…" autocomplete="off" spellcheck="false" style="width:190px" role="combobox" aria-autocomplete="list" aria-controls="tktoList" aria-expanded="false"><div id="tktoList" class="tkm" role="listbox" aria-label="在线玩家候选" style="display:none"></div></span>
    <input id="tktext" placeholder="要说的话（回车即发）" style="flex:1;min-width:240px">
    <button class="b go" onclick="sendTalk()">发送</button></div>
   <div class="cx-pv"><span class="cx-pl">将发出的指令</span><code id="tkprev"></code></div>
@@ -5656,10 +5666,63 @@ function talkPreview(){
   const cmd=!tx?'':(a==='tell'?a+' '+(to||'（还没填私聊对象）')+' '+tx:a+' '+tx);
   setText($('tkprev'),cmd||'（先写要说的话）');
 }
-$('tkact').addEventListener('change',()=>{$('tkto').style.display=$('tkact').value==='tell'?'':'none';talkPreview();});
+// 私聊对象候选：复用 /api/players 的轻量 RCON list 名单（不拉每个玩家的 7 项实体数据）
+let TK_ONLINE=[],TK_ONLINE_AT=0,TK_ONLINE_OFF=false,TK_ONLINE_BUSY=false,TK_SEL=0,TK_HITS=[],TK_OPEN=false;
+async function tkLoadOnline(force){
+ if(!force&&Date.now()-TK_ONLINE_AT<15000)return;
+ if(TK_ONLINE_BUSY)return;
+ TK_ONLINE_BUSY=true;
+ try{const r=await api('/api/players');
+  TK_ONLINE=Array.isArray(r.names)?r.names.map(n=>String(n||'').trim()).filter(Boolean).slice(0,200):[];
+  TK_ONLINE_OFF=!!r.offline;TK_ONLINE_AT=Date.now();
+ }catch(e){TK_ONLINE=[];TK_ONLINE_OFF=true;TK_ONLINE_AT=Date.now();}
+ finally{TK_ONLINE_BUSY=false;if(TK_OPEN&&$('tktoWrap')&&$('tktoWrap').style.display!=='none')tkPaint();}
+}
+function tkHide(){TK_OPEN=false;const box=$('tktoList'),inp=$('tkto');if(box)box.style.display='none';if(inp)inp.setAttribute('aria-expanded','false');}
+function tkPick(i){
+ const n=TK_HITS[i];if(!n)return;
+ const inp=$('tkto');if(inp)inp.value=n;
+ tkHide();talkPreview();
+ const tx=$('tktext');if(tx)tx.focus();
+}
+function tkPaint(){
+ const wrap=$('tktoWrap'),box=$('tktoList'),inp=$('tkto');if(!wrap||!box||!inp)return;
+ if(!TK_OPEN||wrap.style.display==='none'){tkHide();return;}
+ const q=String(inp.value||'').trim().toLowerCase();
+ TK_HITS=(!q?TK_ONLINE:TK_ONLINE.filter(n=>n.toLowerCase().includes(q))).slice(0,120);
+ if(TK_SEL>=TK_HITS.length)TK_SEL=Math.max(0,TK_HITS.length-1);
+ let h='';
+ if(TK_ONLINE_OFF&&!TK_ONLINE.length)h='<div class="tke">服务器没在运行，或当前没有在线玩家；也可以直接输入玩家名。</div>';
+ else if(!TK_ONLINE_AT)h='<div class="tke">正在读取在线玩家…</div>';
+ else if(!TK_ONLINE.length)h='<div class="tke">当前没有在线玩家；也可以直接输入玩家名。</div>';
+ else if(!TK_HITS.length)h='<div class="tke">在线玩家里没有匹配「'+esc(inp.value.trim())+'」；也可以直接输入名字。</div>';
+ else h='<div class="tkh">在线玩家 · '+TK_HITS.length+' 人（↑↓ 选择，回车填入）</div>'
+  +TK_HITS.map((n,i)=>'<div class="tko'+(i===TK_SEL?' sel':'')+'" id="tkopt-'+i+'" role="option" aria-selected="'+(i===TK_SEL?'true':'false')+'" data-i="'+i+'"><b>'+esc(n)+'</b><span class="tkmeta">在线</span></div>').join('');
+ box.innerHTML=h;box.style.display='';
+ inp.setAttribute('aria-expanded','true');
+ if(TK_HITS.length)inp.setAttribute('aria-activedescendant','tkopt-'+TK_SEL);else inp.removeAttribute('aria-activedescendant');
+ [...box.querySelectorAll('.tko')].forEach(el=>{el.onmousedown=e=>{e.preventDefault();tkPick(+el.dataset.i);};});
+}
+$('tkact').addEventListener('change',()=>{
+ const tell=$('tkact').value==='tell';
+ $('tktoWrap').style.display=tell?'inline-block':'none';
+ if(tell){TK_OPEN=true;TK_SEL=0;tkLoadOnline(false);tkPaint();$('tkto').focus();}else tkHide();
+ talkPreview();
+});
 $('tktext').addEventListener('keydown',e=>{if(e.key==='Enter')sendTalk();});
 $('tktext').addEventListener('input',talkPreview);
-$('tkto').addEventListener('input',talkPreview);
+$('tkto').addEventListener('focus',()=>{TK_OPEN=true;TK_SEL=0;tkLoadOnline(false);tkPaint();});
+$('tkto').addEventListener('click',()=>{TK_OPEN=true;TK_SEL=0;tkPaint();});
+$('tkto').addEventListener('input',()=>{TK_OPEN=true;TK_SEL=0;talkPreview();tkLoadOnline(false);tkPaint();});
+$('tkto').addEventListener('keydown',e=>{
+ const box=$('tktoList'),open=box&&box.style.display!=='none';
+ if(e.key==='ArrowDown'){e.preventDefault();if(!open){TK_OPEN=true;TK_SEL=0;tkPaint();}else if(TK_HITS.length){TK_SEL=Math.min(TK_SEL+1,TK_HITS.length-1);tkPaint();}}
+ else if(e.key==='ArrowUp'){e.preventDefault();if(open&&TK_HITS.length){TK_SEL=Math.max(TK_SEL-1,0);tkPaint();}}
+ else if(e.key==='Enter'){e.preventDefault();if(open&&TK_HITS.length)tkPick(TK_SEL);else{tkHide();const tx=$('tktext');if(tx)tx.focus();}}
+ else if(e.key==='Escape'){e.preventDefault();tkHide();}
+ else if(e.key==='Tab'){tkHide();}
+});
+document.addEventListener('mousedown',e=>{if(!e.target||!e.target.closest||!e.target.closest('#tktoWrap'))tkHide();});
 talkPreview();
 async function sendTalk(){
   const text=$('tktext').value.trim();

@@ -7130,6 +7130,14 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       'function noteBadge(', 'noteBadge(p.name)', '备注 · ', 'goNote(x.name)', 'async function noteImport('].every(s => page.text.includes(s)) &&
       !page.text.includes('左边是进服要输的登录指令') && !page.text.includes('旧 login_pack 会固定在 0 10000 0'),
     'ntq/nttagbar/ntimport + paintNotes/noteTagFilter/noteBadge/noteExport/noteImport + 在线玩家/命令面板联动 + 旧登录文案已清理');
+  ok('喊话私聊对象可搜索在线玩家：/api/players 名单、候选下拉、键盘/点击填入、离线与无人在线提示接线完整',
+    page.text.includes('id="tktoWrap"') && page.text.includes('id="tktoList"') && page.text.includes('role="combobox"') &&
+      page.text.includes('async function tkLoadOnline(') && page.text.includes("api('/api/players')") &&
+      page.text.includes('function tkPaint(') && page.text.includes('function tkPick(') && page.text.includes("e.key==='ArrowDown'") &&
+      page.text.includes('在线玩家 · ') && page.text.includes('服务器没在运行，或当前没有在线玩家') &&
+      page.text.includes('el.onmousedown=e=>{e.preventDefault();tkPick(+el.dataset.i);}') &&
+      page.text.includes("const tell=$('tkact').value==='tell'") && page.text.includes('aria-activedescendant'),
+    '在线玩家候选下拉 + 搜索过滤 + 键盘上下/回车/Esc + 点击填入 + 离线/无人在线提示');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');
