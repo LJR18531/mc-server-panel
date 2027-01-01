@@ -1957,7 +1957,8 @@ body.lowfx #wvbox{background-color:var(--surface)}
     <div id="pvbar">
       <button class="b sm go" onclick="pvLoad()">刷新视角</button>
       <button class="b sm" onclick="wvFromPV()">自由浏览世界</button>
-      <label class="hint" title="实时读取在线玩家坐标/朝向；面板在后台标签页时自动暂停"><input type="checkbox" id="pvauto" checked onchange="pvAutoChange()"> 实时跟随（0.5 秒）</label>
+      <label class="hint" title="实时读取在线玩家坐标/朝向（0.1 秒同步，本地平滑插值）；面板在后台标签页时自动暂停"><input type="checkbox" id="pvauto" checked onchange="pvAutoChange()"> 实时跟随（0.1 秒）</label>
+      <label class="hint" title="勾选后最高 60 FPS；取消后跟随显示器刷新率。移动/转身时平滑插值并显示实际帧率"><input type="checkbox" id="pv60" checked onchange="pvSet60(this.checked)"> 限制 60 FPS</label>
       <select id="pvres" onchange="pvSetRes(this.value)" title="渲染分辨率：越高越清晰，单帧耗时也越高；选一次会自动记住">
         <option value="0">流畅 320×180</option>
         <option value="1" selected>标准 400×225</option>
@@ -1966,7 +1967,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
       </select>
       <span class="hint" id="pvmeta" style="margin-left:auto"></span>
     </div>
-    <p class="hint" id="pvnote">用服务端存档方块和玩家实时坐标/朝向在浏览器本地渲染的第一人称画面，不需要客户端装模组或上传截图；离线玩家显示存档里的上次视角。</p>
+    <p class="hint" id="pvnote">用服务端存档方块和玩家实时坐标/朝向在浏览器本地渲染的第一人称画面，不需要客户端装模组或上传截图；支持 60 FPS 平滑跟随，离线玩家显示存档里的上次视角。</p>
   </div>
 </div>
 <div id="wv" role="dialog" aria-modal="true" aria-label="世界实时浏览">
@@ -3002,8 +3003,97 @@ setNames(players.map(p=>p.name));
 // ==================== 玩家第一人称视角（服务端区块与实时姿态 + 本地光线步进，支持真实贴图/水面与透明方块） ====================
 let PV_NAME='', PV_DATA=null, PV_TIMER=0, PV_BUSY=false, PV_REQ=0, PV_RETURN=null, PV_ETAG='';
 let PV_GEN=0, PV_TEX=[], PV_TEX_GEN=0, PV_REDRAW=0, PV_DRAW_MS=0, PV_DRAW_SAMPLES=[], PV_QL=1, PV_RAYS=null, PV_IMG=null, PV_SIG='';
+let PV_CAP60=true, PV_RAF=0, PV_CUR=null, PV_TGT=null, PV_LAST=0, PV_LAST_DRAW=0, PV_NEED_DRAW=true, PV_FRAME_TS=[], PV_FPS=0, PV_FPS_AT=0;
 const PV_RES=[[320,180],[400,225],[480,270],[640,360]];
-const PV_POLL_MS=500;
+const PV_POLL_MS=100;
+function pvSet60(on){
+  PV_CAP60=!!on; PV_LAST_DRAW=0; PV_LAST=0; PV_FRAME_TS=[]; PV_FPS=0; PV_FPS_AT=0;
+  try{localStorage.setItem('mcpanel_pv60',PV_CAP60?'1':'0');}catch(e){}
+  const cb=$('pv60'); if(cb&&cb.checked!==PV_CAP60)cb.checked=PV_CAP60;
+  if(PV_DATA){pvUpdateMeta(PV_DATA); if($('pv')&&$('pv').classList.contains('on')){PV_NEED_DRAW=true;pvStartLoop();}}
+}
+function pvClonePose(p){
+  if(!p)return null;
+  const eye=Array.isArray(p.eye)?p.eye.slice(0,3).map(Number):[];
+  const rot=Array.isArray(p.rot)?p.rot.slice(0,2).map(Number):[];
+  if(eye.length<3||!eye.every(Number.isFinite))return null;
+  if(rot.length<2||!rot.every(Number.isFinite)){rot[0]=0;rot[1]=0;}
+  return {dim:String(p.dim||'overworld'),eye:eye,rot:rot};
+}
+function pvAttachPose(pose){
+  const t=pvClonePose(pose); if(!t)return;
+  PV_TGT=t;
+  if(!PV_CUR||PV_CUR.dim!==t.dim){
+    PV_CUR=pvClonePose(t); PV_NEED_DRAW=true; return;
+  }
+  const d=Math.hypot(t.eye[0]-PV_CUR.eye[0],t.eye[1]-PV_CUR.eye[1],t.eye[2]-PV_CUR.eye[2]);
+  if(d>6){PV_CUR=pvClonePose(t);PV_NEED_DRAW=true;}
+}
+function pvStepPose(dt){
+  if(!PV_CUR||!PV_TGT)return false;
+  const ce=PV_CUR.eye,te=PV_TGT.eye,cr=PV_CUR.rot,tr=PV_TGT.rot;
+  const dx=te[0]-ce[0],dy=te[1]-ce[1],dz=te[2]-ce[2];
+  let dyaw=((tr[0]-cr[0]+540)%360)-180;
+  const dp=tr[1]-cr[1];
+  const mag=Math.max(Math.hypot(dx,dy,dz),Math.abs(dyaw)/120,Math.abs(dp)/120);
+  if(mag<0.0008)return false;
+  if(mag<0.004){ce[0]=te[0];ce[1]=te[1];ce[2]=te[2];cr[0]=tr[0];cr[1]=tr[1];return true;}
+  const k=1-Math.exp(-Math.max(0.001,Math.min(0.1,dt))/0.055);
+  ce[0]+=dx*k;ce[1]+=dy*k;ce[2]+=dz*k;cr[0]+=dyaw*k;cr[1]+=dp*k;
+  return true;
+}
+function pvStopLoop(){
+  if(PV_RAF){cancelAnimationFrame(PV_RAF);PV_RAF=0;}
+  PV_LAST=0; PV_LAST_DRAW=0;
+}
+function pvStartLoop(){
+  if(PV_RAF||document.hidden)return;
+  const m=$('pv'); if(!m||!m.classList.contains('on')||!PV_DATA)return;
+  PV_LAST=0; PV_LAST_DRAW=0; PV_FRAME_TS=[]; PV_FPS=0; PV_FPS_AT=0;
+  PV_RAF=requestAnimationFrame(pvLoop);
+}
+function pvRequestDraw(){
+  PV_NEED_DRAW=true;
+  pvStartLoop();
+}
+function pvLoop(ts){
+  PV_RAF=0;
+  const m=$('pv'); if(!m||!m.classList.contains('on')||!PV_DATA)return;
+  if(document.hidden)return;
+  const now=(typeof ts==='number'&&ts>0)?ts:performance.now();
+  if(PV_CAP60){
+    const iv=1000/60;
+    if(!PV_LAST_DRAW)PV_LAST_DRAW=now-iv;
+    if(now-PV_LAST_DRAW<iv-0.5){PV_RAF=requestAnimationFrame(pvLoop);return;}
+  }
+  const dt=PV_LAST?Math.min(0.1,Math.max(0.001,(now-PV_LAST)/1000)):0.016;
+  PV_LAST=now;
+  let animating=false;
+  if(PV_CUR&&PV_TGT)animating=pvStepPose(dt);
+  if(animating||PV_NEED_DRAW){
+    pvRender(PV_DATA);
+    PV_NEED_DRAW=false;
+    if(PV_CAP60){
+      const iv=1000/60;
+      if(!PV_LAST_DRAW)PV_LAST_DRAW=now;
+      PV_LAST_DRAW+=iv;
+      if(now-PV_LAST_DRAW>iv)PV_LAST_DRAW=now;
+    }else PV_LAST_DRAW=now;
+    PV_FRAME_TS.push(now);
+    while(PV_FRAME_TS.length>1&&now-PV_FRAME_TS[0]>1000)PV_FRAME_TS.shift();
+    if(PV_FRAME_TS.length>=4&&(now-PV_FPS_AT>260||!PV_FPS)){
+      const span=now-PV_FRAME_TS[0];
+      if(span>0)PV_FPS=(PV_FRAME_TS.length-1)*1000/span;
+      PV_FPS_AT=now;
+    }
+  }
+  const more=animating||PV_NEED_DRAW;
+  if(more){PV_RAF=requestAnimationFrame(pvLoop);}
+  else{
+    PV_LAST=0; PV_LAST_DRAW=0; PV_FPS=0; PV_FPS_AT=0; PV_FRAME_TS=[];
+    pvUpdateMeta(PV_DATA);
+  }
+}
 function pvPoseSig(pose){
   pose=pose||{};
   const pos=Array.isArray(pose.pos)?pose.pos:[], rot=Array.isArray(pose.rot)?pose.rot:[0,0];
@@ -3014,7 +3104,10 @@ function pvUpdateMeta(r){
   const pose=r&&r.pose||{}, pos=Array.isArray(pose.pos)?pose.pos:[];
   const rot=Array.isArray(pose.rot)?pose.rot:[0,0];
   const coords=pos.slice(0,3).map(x=>Number(x).toFixed(1)).join(', ');
-  const txt=(pose.dim||'?')+' · '+coords+' · 朝向 '+Number(rot[0]||0).toFixed(0)+'° / 俯仰 '+Number(rot[1]||0).toFixed(0)+'°'+(PV_DRAW_MS?' · '+Math.round(PV_DRAW_MS)+'ms':'');
+  const now=performance.now();
+  const liveFps=PV_FPS>0&&PV_FPS_AT&&now-PV_FPS_AT<700;
+  const rate=liveFps?(Math.round(PV_FPS)+'fps'):(PV_CAP60?'上限60fps':'不限帧率');
+  const txt=(pose.dim||'?')+' · '+coords+' · 朝向 '+Number(rot[0]||0).toFixed(0)+'° / 俯仰 '+Number(rot[1]||0).toFixed(0)+'° · '+rate+(PV_DRAW_MS?' · '+Math.round(PV_DRAW_MS)+'ms':'');
   if(mt.textContent!==txt)mt.textContent=txt;
 }
 function pvSchedule(delay){
@@ -3028,13 +3121,13 @@ function pvSchedule(delay){
     const m2=$('pv'); if(!m2||!m2.classList.contains('on'))return;
     if(!$('pvauto')||!$('pvauto').checked)return;
     if(document.hidden)return;
-    if(PV_BUSY){pvSchedule(120);return;}
+    if(PV_BUSY){pvSchedule(40);return;}
     const t0=performance.now();
     await pvLoad();
     if(PV_TIMER)return;
     if(!$('pvauto')||!$('pvauto').checked||document.hidden)return;
-    // 按「发起→发起」节奏补下一次，RCON 本身再慢也不把 0.5 秒拖成 0.5 秒 + 请求耗时
-    pvSchedule(Math.max(80,PV_POLL_MS-(performance.now()-t0)));
+    // 按「发起→发起」节奏补下一次：请求本身慢也尽量保持 0.1 秒一轮，不被 min 等待额外拖长
+    pvSchedule(Math.max(10,PV_POLL_MS-(performance.now()-t0)));
   },wait);
 }
 function pvAutoChange(){
@@ -3050,15 +3143,16 @@ function pvSetRes(v,quiet){
   if(cv){const r=PV_RES[v]; if(cv.width!==r[0]||cv.height!==r[1]){cv.width=r[0];cv.height=r[1];} PV_IMG=null;}
   const sel=$('pvres'); if(sel&&String(sel.value)!==String(v))sel.value=String(v);
   try{localStorage.setItem('mcpanel_pvres',String(v));}catch(e){}
-  if(!quiet&&PV_DATA&&$('pv')&&$('pv').classList.contains('on'))pvRender(PV_DATA);
+  if(!quiet&&PV_DATA&&$('pv')&&$('pv').classList.contains('on')){PV_NEED_DRAW=true;pvStartLoop();}
 }
 function pvOpen(name){
   name=String(name||'').trim(); if(!name)return;
   const m=$('pv'); if(!m)return;
   PV_RETURN=document.activeElement||null;
   PV_NAME=name; PV_DATA=null; PV_ETAG=''; PV_REQ++; PV_BUSY=false; PV_GEN++; PV_TEX=[]; PV_TEX_GEN++; PV_SIG='';
+  pvStopLoop();
   if(PV_REDRAW){clearTimeout(PV_REDRAW);PV_REDRAW=0;}
-  PV_DRAW_MS=0; PV_DRAW_SAMPLES=[];
+  PV_DRAW_MS=0; PV_DRAW_SAMPLES=[]; PV_CUR=null; PV_TGT=null; PV_NEED_DRAW=true; PV_FRAME_TS=[]; PV_FPS=0; PV_FPS_AT=0;
   $('pvtitle').textContent='玩家视角 · '+name;
   $('pvv').textContent=''; $('pvv').className='tag';
   $('pvmeta').textContent='';
@@ -3067,6 +3161,8 @@ function pvOpen(name){
   pvSetRes(savedRes,true);
   let auto=true; try{if(localStorage.getItem('mcpanel_pvauto')==='0')auto=false;}catch(e){}
   if($('pvauto'))$('pvauto').checked=auto;
+  let cap=true; try{if(localStorage.getItem('mcpanel_pv60')==='0')cap=false;}catch(e){}
+  PV_CAP60=cap; const cb60=$('pv60'); if(cb60)cb60.checked=cap;
   const cv=$('pvc');
   if(cv){const c=cv.getContext('2d'); if(c)c.clearRect(0,0,cv.width,cv.height);}
   m.classList.add('on');
@@ -3076,7 +3172,9 @@ function pvClose(){
   const m=$('pv'); if(m)m.classList.remove('on');
   if(PV_TIMER){clearTimeout(PV_TIMER);PV_TIMER=0;}
   if(PV_REDRAW){clearTimeout(PV_REDRAW);PV_REDRAW=0;}
+  pvStopLoop();
   PV_REQ++; PV_BUSY=false; PV_NAME=''; PV_ETAG=''; PV_DATA=null; PV_GEN++; PV_TEX=[]; PV_TEX_GEN++; PV_SIG=''; PV_DRAW_MS=0; PV_DRAW_SAMPLES=[];
+  PV_CUR=null; PV_TGT=null; PV_NEED_DRAW=true; PV_FRAME_TS=[]; PV_FPS=0; PV_FPS_AT=0;
   if(PV_RETURN&&PV_RETURN.isConnected&&PV_RETURN.focus){try{PV_RETURN.focus();}catch(e){}}
 }
 async function pvLoad(){
@@ -3108,11 +3206,12 @@ async function pvLoad(){
     pvUpdateMeta(PV_DATA);
     const note=$('pvnote');
     if(note){
-      const nt=(PV_DATA.warning?PV_DATA.warning+' · ':'')+'用服务端存档方块、真实贴图和玩家坐标/朝向在浏览器本地渲染的第一人称画面，水/玻璃/树叶可透视，不需要客户端装模组或上传截图。';
+      const nt=(PV_DATA.warning?PV_DATA.warning+' · ':'')+'用服务端存档方块、真实贴图和玩家坐标/朝向在浏览器本地渲染的第一人称画面，水/玻璃/树叶可透视；支持 60 FPS 平滑跟随，不需要客户端装模组或上传截图。';
       if(note.textContent!==nt)note.textContent=nt;
     }
     const sig=pvPoseSig(PV_DATA.pose);
-    if(full||sig!==PV_SIG||!PV_DRAW_MS){PV_SIG=sig;pvRender(PV_DATA);}
+    pvAttachPose(PV_DATA.pose);
+    if(full||sig!==PV_SIG||!PV_DRAW_MS){PV_SIG=sig;PV_NEED_DRAW=true;pvStartLoop();}
     else pvUpdateMeta(PV_DATA);
   }catch(e){
     if(my!==PV_REQ)return;
@@ -3152,7 +3251,7 @@ function pvRequestRedraw(){
   PV_REDRAW=setTimeout(()=>{
     PV_REDRAW=0;
     const m=$('pv'); if(!m||!m.classList.contains('on')||!PV_DATA)return;
-    pvRender(PV_DATA);
+    PV_NEED_DRAW=true; pvStartLoop();
   },40);
 }
 function pvChooseTex(pack,axis,dir){
@@ -3207,33 +3306,47 @@ function pvRender(v){
   const org=v.origin||[0,0,0], sz=v.size||[1,1,1];
   const ox=+org[0],oy=+org[1],oz=+org[2],sx=+sz[0],sy=+sz[1],szn=+sz[2];
   if(!vol.length||sx<=0||sy<=0||szn<=0){c.clearRect(0,0,W,H);return;}
-  const pose=v.pose||{}, eye=pose.eye||[0,0,0], rot=pose.rot||[0,0];
+  const basePose=v.pose||{};
+  const dimBase=String(basePose.dim||v.dim||'overworld');
+  const cur=(PV_CUR&&String(PV_CUR.dim)===dimBase)?PV_CUR:null;
+  const eye=(cur&&cur.eye)||basePose.eye||[0,0,0], rot=(cur&&cur.rot)||basePose.rot||[0,0];
   const ex=+eye[0],ey=+eye[1],ez=+eye[2];
   const yaw=+rot[0]||0,pitch=+rot[1]||0;
-  const R=pvGetRays(W,H,yaw,pitch), dirs=R.dirs;
+  const yr=yaw*Math.PI/180, pr=pitch*Math.PI/180, cp=Math.cos(pr);
+  const fx=-Math.sin(yr)*cp, fy=-Math.sin(pr), fz=Math.cos(yr)*cp;
+  const hl=Math.sqrt(fx*fx+fz*fz)||1;
+  const rx=-fz/hl, rz=fx/hl;
+  const ux=-rz*fy, uy=rz*fx-rx*fz, uz=rx*fy;
+  const tanY=Math.tan(70*Math.PI/360), tanX=tanY*W/H, rxX=rx*tanX, rzX=rz*tanX;
   let img=PV_IMG;
   if(!img||img.width!==W||img.height!==H){img=c.createImageData(W,H);PV_IMG=img;}
   const px=img.data;
-  const dim=String(pose.dim||v.dim||'overworld');
+  const dim=dimBase;
   let skyTop=[102,154,222], skyHor=[194,220,246];
   if(dim.includes('the_nether')){skyTop=[65,28,28];skyHor=[132,65,48];}
   else if(dim.includes('the_end')){skyTop=[25,21,38];skyHor=[72,58,98];}
   const maxDist=Math.min(28,Math.max(sx,szn)*0.58), invMax=1/maxDist;
   const texArr=PV_TEX||[];
   const eyeLx=Math.floor(ex)-ox, eyeLy=Math.floor(ey)-oy, eyeLz=Math.floor(ez)-oz;
+  const eyeBx=Math.floor(ex), eyeBy=Math.floor(ey), eyeBz=Math.floor(ez);
+  const volPlane=sx*szn;
   let eyeId=0;
-  if(eyeLx>=0&&eyeLy>=0&&eyeLz>=0&&eyeLx<sx&&eyeLy<sy&&eyeLz<szn)eyeId=vol[eyeLx+eyeLz*sx+eyeLy*sx*szn]||0;
+  if(eyeLx>=0&&eyeLy>=0&&eyeLz>=0&&eyeLx<sx&&eyeLy<sy&&eyeLz<szn)eyeId=vol[eyeLx+eyeLz*sx+eyeLy*volPlane]||0;
   const eyeInWater=!!(eyeId&&flags[eyeId]===2);
   const waterCol=eyeInWater&&colors[eyeId]?colors[eyeId]:[52,110,190];
-  let p=0;
   for(let j=0;j<H;j++){
+    const ny=1-2*(j+0.5)/H, vy=ny*tanY;
+    const bx0=fx+ux*vy, by0=fy+uy*vy, bz0=fz+uz*vy;
     for(let i=0;i<W;i++){
-      const dx=dirs[p++],dy=dirs[p++],dz=dirs[p++];
+      const nx=2*(i+0.5)/W-1;
+      let dx=bx0+rxX*nx, dy=by0, dz=bz0+rzX*nx;
+      const invD=1/Math.sqrt(dx*dx+dy*dy+dz*dz);
+      dx*=invD; dy*=invD; dz*=invD;
       const skyT=Math.max(0,Math.min(1,0.48+dy*1.55));
       const skyR=skyHor[0]+(skyTop[0]-skyHor[0])*skyT;
       const skyG=skyHor[1]+(skyTop[1]-skyHor[1])*skyT;
       const skyB=skyHor[2]+(skyTop[2]-skyHor[2])*skyT;
-      let bx=Math.floor(ex),by=Math.floor(ey),bz=Math.floor(ez);
+      let bx=eyeBx,by=eyeBy,bz=eyeBz;
       const stepX=dx>=0?1:-1, stepY=dy>=0?1:-1, stepZ=dz>=0?1:-1;
       const tdx=dx!==0?Math.abs(1/dx):1e30, tdy=dy!==0?Math.abs(1/dy):1e30, tdz=dz!==0?Math.abs(1/dz):1e30;
       let tmx=dx>0?(bx+1-ex)*tdx:(dx<0?(ex-bx)*tdx:1e30);
@@ -3249,7 +3362,7 @@ function pvRender(v){
         if(t>maxDist)break;
         const lx=bx-ox, ly=by-oy, lz=bz-oz;
         if(lx<0||ly<0||lz<0||lx>=sx||ly>=sy||lz>=szn)break;
-        const id=vol[lx+lz*sx+ly*sx*szn];
+        const id=vol[lx+lz*sx+ly*volPlane];
         if(!id)continue;
         const fl=flags[id]||0;
         if(fl===2){
@@ -3280,7 +3393,7 @@ function pvRender(v){
         if(hitHasTex){cr=hitTr*sh;cg=hitTg*sh;cb=hitTb*sh;af=hitTa/255;}
         else{cr=col[0]*sh;cg=col[1]*sh;cb=col[2]*sh;if(fl===4)af=0.32;}
         if(af<1){cr=cr*af+skyR*(1-af);cg=cg*af+skyG*(1-af);cb=cb*af+skyB*(1-af);}
-        const fog=Math.min(0.55,Math.pow(hitT*invMax,2)*0.5);
+        const ft=hitT*invMax, fog=Math.min(0.55,ft*ft*0.5);
         r=cr*(1-fog)+skyR*fog; g=cg*(1-fog)+skyG*fog; b=cb*(1-fog)+skyB*fog;
       }else{r=skyR;g=skyG;b=skyB;}
       if(!eyeInWater&&whT>=0){
@@ -3295,7 +3408,7 @@ function pvRender(v){
           const wc=colors[whId]||[52,110,190];
           wr=wc[0]; wg=wc[1]; wb=wc[2]; wa=0.52;
         }
-        const wf=Math.min(0.35,Math.pow(whT*invMax,2)*0.25);
+        const wt=whT*invMax, wf=Math.min(0.35,wt*wt*0.25);
         wr=wr*(1-wf)+skyR*wf; wg=wg*(1-wf)+skyG*wf; wb=wb*(1-wf)+skyB*wf;
         r=wr*wa+r*(1-wa); g=wg*wa+g*(1-wa); b=wb*wa+b*(1-wa);
       }
@@ -3329,7 +3442,7 @@ const WV_RES=[[240,135],[320,180],[400,225],[480,270],[640,360]];
 const WV_VX=112, WV_VZ=112, WV_VY=384, WV_VBY=-64, WV_VS=WV_VX*WV_VZ;
 const WV_GPAL=new Map(), WV_GR=new Uint8Array(65536), WV_GG=new Uint8Array(65536), WV_GB=new Uint8Array(65536), WV_GF=new Uint8Array(65536), WV_GPAT=new Uint8Array(65536);
 const WV_GTEX=new Array(65536), WV_GTEXIMG=new Array(65536), WV_TEXRAW=new Map(), WV_TEXLOAD=new Map(), WV_TEXTCACHE=new Map(), WV_GTEXQ=new Set();
-let WV_CAP60=true, WV_TEXCV=null, WV_LAST_DRAW=0;
+let WV_CAP60=true, WV_TEXCV=null, WV_LAST_DRAW=0, WV_FRAME_TS=[], WV_FPS=0, WV_FPS_AT=0;
 let WV_GN=1, WV_VOL=null, WV_COCC=null, WV_VCX=0, WV_VCZ=0, WV_VOX=0, WV_VOZ=0, WV_IMG=null, WV_IMGW=0, WV_IMGH=0, WV_RAYS=null;
 const WV_CODES=new Set(['KeyW','KeyS','KeyA','KeyD','Space','ShiftLeft','ShiftRight','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 let WV_OPEN=false, WV_GEN=0, WV_META=null, WV_DIM='minecraft:overworld', WV_POS=[0,90,0], WV_YAW=0, WV_PITCH=0;
@@ -3539,7 +3652,7 @@ function wvSpeedChange(){
   wvUpdateHUD(true);
 }
 function wvSet60(on){
-  WV_CAP60=!!on; WV_LAST_DRAW=0; WV_DIRTY=true;
+  WV_CAP60=!!on; WV_LAST_DRAW=0; WV_DIRTY=true; WV_FRAME_TS=[]; WV_FPS=0; WV_FPS_AT=0;
   try{localStorage.setItem('mcpanel_wv60',WV_CAP60?'1':'0');}catch(e){}
   wvUpdateHUD(true);
 }
@@ -3565,7 +3678,8 @@ function wvUpdateHUD(force){
     needed++;
     if(WV_CH.has(wvChunkKey(cx0+dx,cz0+dz)))loaded++;
   }
-  const meta=wvDirName(WV_YAW)+' · 区块 '+loaded+'/'+needed+(WV_PEND.size?'（读取中）':'')+' · '+WV_SPEED+' 格/秒'+(WV_DRAW_MS?' · '+Math.round(WV_DRAW_MS)+'ms':'')+(WV_CAP60?' · 上限60fps':'');
+  const fpsLive=WV_FPS>0&&WV_FPS_AT&&now-WV_FPS_AT<700;
+  const meta=wvDirName(WV_YAW)+' · 区块 '+loaded+'/'+needed+(WV_PEND.size?'（读取中）':'')+' · '+WV_SPEED+' 格/秒'+(WV_DRAW_MS?' · '+Math.round(WV_DRAW_MS)+'ms':'')+(fpsLive?' · '+Math.round(WV_FPS)+'fps':(WV_CAP60?' · 上限60fps':''));
   const mt=$('wvmeta'); if(mt&&mt.textContent!==meta)mt.textContent=meta;
 }
 function wvJumpInputs(){
@@ -3932,8 +4046,8 @@ function wvLoop(ts){
   const now=(typeof ts==='number'&&ts>0)?ts:wvPerf();
   if(WV_CAP60){
     const iv=1000/60;
-    if(!WV_LAST_DRAW)WV_LAST_DRAW=now;
-    if(now-WV_LAST_DRAW<iv-2.5){WV_RAF=requestAnimationFrame(wvLoop);return;}
+    if(!WV_LAST_DRAW)WV_LAST_DRAW=now-iv;
+    if(now-WV_LAST_DRAW<iv-0.5){WV_RAF=requestAnimationFrame(wvLoop);return;}
   }
   let dt=0.016;
   if(WV_LAST){
@@ -3955,6 +4069,13 @@ function wvLoop(ts){
       WV_LAST_DRAW+=iv;
       if(now-WV_LAST_DRAW>iv)WV_LAST_DRAW=now;
     }else WV_LAST_DRAW=now;
+    WV_FRAME_TS.push(now);
+    while(WV_FRAME_TS.length>1&&now-WV_FRAME_TS[0]>1000)WV_FRAME_TS.shift();
+    if(WV_FRAME_TS.length>=4&&(now-WV_FPS_AT>260||!WV_FPS)){
+      const span=now-WV_FRAME_TS[0];
+      if(span>0)WV_FPS=(WV_FRAME_TS.length-1)*1000/span;
+      WV_FPS_AT=now;
+    }
     if(WV_QL_HOLD>0)WV_QL_HOLD--;
     if(WV_FRAMES>=45&&WV_QL_HOLD<=0){
       WV_FRAMES=0;
@@ -4026,7 +4147,7 @@ function wvClose(){
   const m=$('wv'); if(m)m.classList.remove('on');
   if(WV_RAF){cancelAnimationFrame(WV_RAF);WV_RAF=0;}
   if(WV_PUMP){clearTimeout(WV_PUMP);WV_PUMP=0;}
-  WV_KEYS=Object.create(null); WV_DRAG=null; WV_LAST_DRAW=0;
+  WV_KEYS=Object.create(null); WV_DRAG=null; WV_LAST_DRAW=0; WV_FRAME_TS=[]; WV_FPS=0; WV_FPS_AT=0;
   const cv=$('wvc'); if(cv)cv.classList.remove('grab');
   WV_CH=new Map(); WV_PEND=new Set(); WV_FAIL=new Map();
   WV_VOL=null; WV_COCC=null; WV_IMG=null; WV_IMGW=0; WV_IMGH=0; WV_RAYS=null;
@@ -4045,6 +4166,7 @@ async function wvOpenPose(pose){
   WV_KEYS=Object.create(null); WV_DRAG=null;
   WV_POS=[0.5,90,0.5]; WV_YAW=0; WV_PITCH=0;
   WV_QL=1; WV_DRAW_MS=0; WV_GAP_MS=0; WV_FRAMES=0; WV_QL_HOLD=0; WV_LAST=0; WV_LAST_DRAW=0; WV_DIRTY=true;
+  WV_FRAME_TS=[]; WV_FPS=0; WV_FPS_AT=0;
   WV_HUD_AT=0; WV_STREAM_AT=0; WV_SCAN_AT=0; WV_ERR_AT=0;
   const ld=$('wvload'); if(ld){ld.style.display='flex';ld.textContent='正在读取世界信息…';}
   if($('wvpos'))$('wvpos').textContent='';
@@ -6523,7 +6645,7 @@ async function openLog(){
 }
 addEventListener('keydown',e=>{if(e.key==='Escape'){const wv=document.getElementById('wv');if(wv&&wv.classList.contains('on')){wvClose();return;}const pv=document.getElementById('pv');if(pv&&pv.classList.contains('on')){pvClose();return;}const p=document.getElementById('pick');if(p&&p.classList.contains('on')){pickClose();return;}const b=document.getElementById('chlog');if(b&&b.classList.contains('on'))b.classList.remove('on');}});
 {const pvEl=document.getElementById('pv');if(pvEl)pvEl.addEventListener('click',e=>{if(e.target===pvEl)pvClose();});}
-document.addEventListener('visibilitychange',()=>{const m=document.getElementById('pv');if(!m||!m.classList.contains('on'))return;if(document.hidden){if(PV_TIMER){clearTimeout(PV_TIMER);PV_TIMER=0;}}else if($('pvauto')&&$('pvauto').checked&&!PV_TIMER){pvLoad();pvSchedule();}});
+document.addEventListener('visibilitychange',()=>{const m=document.getElementById('pv');if(!m||!m.classList.contains('on'))return;if(document.hidden){if(PV_TIMER){clearTimeout(PV_TIMER);PV_TIMER=0;}pvStopLoop();}else{if(PV_DATA)pvStartLoop();if($('pvauto')&&$('pvauto').checked&&!PV_TIMER){pvLoad();pvSchedule();}}});
 {const wvEl=document.getElementById('wv');if(wvEl)wvEl.addEventListener('click',e=>{if(e.target===wvEl)wvClose();});
  const wc=document.getElementById('wvc');
  if(wc){wc.addEventListener('pointerdown',wvPointerDown);wc.addEventListener('pointermove',wvPointerMove);

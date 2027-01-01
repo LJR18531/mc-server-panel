@@ -4558,12 +4558,13 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         /minecraft-block_water_still/.test(src) && /minecraft-block_lava_still/.test(src) && /function pvVolumePlan\(/.test(src) &&
         /id="pv"/.test(page.text) && /id="pvres"/.test(page.text) && /function pvRender\(/.test(page.text) && /function pvDecodeB64\(/.test(page.text) &&
         /function pvOpen\(/.test(page.text) && /function pvQueueTextures\(/.test(page.text) && /function pvSampleTex\(/.test(page.text) &&
-        /PV_DRAW_SAMPLES/.test(page.text) && /function pvSchedule\(/.test(page.text) && /PV_POLL_MS=500/.test(page.text) &&
+        /PV_DRAW_SAMPLES/.test(page.text) && /function pvSchedule\(/.test(page.text) && /PV_POLL_MS=100/.test(page.text) &&
+        /id="pv60"/.test(page.text) && /function pvSet60\(/.test(page.text) && /function pvLoop\(/.test(page.text) && /PV_CAP60/.test(page.text) &&
         /water_still\|_leaves/.test(page.text) && /decorated_pot/.test(src) &&
         /ih>16&&ih%16===0/.test(page.text) && /\/api\/playerview\?name=/.test(page.text) && /pvOpen\('/.test(page.text);
-      ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/0.5秒跟随，浏览器本地渲染且不依赖客户端上传', pvOk,
+      ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/60fps 平滑跟随，浏览器本地渲染且不依赖客户端上传', pvOk,
         pvErr || JSON.stringify({ g: pvGrass, w: pvWater, gl: pvGlass, lf: pvLeaves, t: pvTorch, route: pvRoute.length }));
-    } catch (e) { ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/0.5秒跟随，浏览器本地渲染且不依赖客户端上传', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+    } catch (e) { ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/60fps 平滑跟随，浏览器本地渲染且不依赖客户端上传', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
   }
   try {
     const vm11 = require('vm');
