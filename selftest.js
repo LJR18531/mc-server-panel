@@ -6616,6 +6616,18 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         /\.ab \.why\{[^}]*line-clamp:2/.test(CSS) && /title="\$\{esc\(b\.why\|\|''\)\}"/.test(page.text) &&
         /table class="bkt"/.test(page.text) && /@media \(max-width:900px\)\{[\s\S]{0,260}table\.bkt/.test(CSS),
       'skiplink 移出视口 · 顶栏两行（搜索进首行、状态与胶囊同排）· hero 环+四项并排 · 提醒两行截断带 title · 备份表宽屏对齐、窄屏折行');
+    ok('3.45 按钮与窗口对齐：按钮同档 28、帮助键帽不拉伸、弹窗头尾统一、行内提示与按钮同中线',
+      /button\.sm\{height:var\(--ctl-m\)/.test(CSS) && /\.gmsel\{height:var\(--ctl-m\)/.test(CSS) &&
+        /\.helpgrid\{[^}]*align-items:center/.test(CSS) && /\.helpk\{[^}]*justify-self:start/.test(CSS) &&
+        /\.row>\.hint,\.tbar>\.hint\{margin:0\}/.test(CSS) &&
+        /#palbox\{[^}]*border-radius:var\(--r-xl\)/.test(page.text) &&
+        /#palin\{[^}]*height:auto;[^}]*padding:var\(--sp-4\) var\(--sp-5\)/.test(page.text) &&
+        /#pickbox\{[^}]*border-radius:var\(--r-xl\)[^}]*animation:pickin/.test(page.text) &&
+        /#pickhead\{[^}]*background:var\(--surface2\)/.test(page.text) &&
+        /#pickfoot\{[^}]*background:var\(--surface2\)/.test(page.text) &&
+        /#pvbox\{[^}]*border-radius:var\(--r-xl\)/.test(CSS) && /#wvbox\{[^}]*border-radius:var\(--r-xl\)/.test(CSS) &&
+        /#pvhead\{[^}]*background:var\(--surface2\)/.test(CSS) && /#wvhead\{[^}]*background:var\(--surface2\)/.test(CSS),
+      'sm/gmsel 28 · helpk 收缩居中 · 命令面板输入不再被全局 28 压扁 · 目录/视角/世界窗口大圆角+头尾面统一 · .row/.tbar 提示归零');
   }
 
   // ==================== 3.43 新功能：命令宏 / 简洁模式 ====================
