@@ -4547,15 +4547,23 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       vmP.runInContext(grab5(src, 'pvPaletteName') + '\n' + grab5(src, 'pvHsl') + '\n' + grab5(src, 'pvBlockLook'), cxP);
       const pvGrass = cxP.pvBlockLook('minecraft:grass_block');
       const pvWater = cxP.pvBlockLook('water');
+      const pvGlass = cxP.pvBlockLook('minecraft:glass');
+      const pvLeaves = cxP.pvBlockLook('minecraft:oak_leaves');
       const pvTorch = cxP.pvBlockLook('minecraft:torch');
       const pvRoute = src.slice(src.indexOf("u.pathname === '/api/playerview'"), src.indexOf("u.pathname === '/api/online'"));
       const pvOk = !!pvGrass && pvGrass.c[1] > pvGrass.c[0] && !!pvWater && pvWater.f === 2 && pvTorch === null &&
-        /pvLivePose\(pn\)/.test(pvRoute) && /pvSavedPose\(pn\)/.test(pvRoute) && /pvBuildVolume\(pose\)/.test(pvRoute) &&
-        /id="pv"/.test(page.text) && /function pvRender\(/.test(page.text) && /function pvDecodeB64\(/.test(page.text) &&
-        /function pvOpen\(/.test(page.text) && /\/api\/playerview\?name=/.test(page.text) && /pvOpen\('/.test(page.text);
-      ok('玩家第一人称视角：服务端按实时姿态读区块并滤掉火把等非整格装饰，浏览器本地渲染且不依赖客户端上传', pvOk,
-        pvErr || JSON.stringify({ g: pvGrass, w: pvWater, t: pvTorch, route: pvRoute.length }));
-    } catch (e) { ok('玩家第一人称视角：服务端按实时姿态读区块并滤掉火把等非整格装饰，浏览器本地渲染且不依赖客户端上传', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+        !!pvGlass && pvGlass.f === 4 && !!pvLeaves && pvLeaves.f === 5 &&
+        /pvLivePose\(pn\)/.test(pvRoute) && /pvSavedPose\(pn\)/.test(pvRoute) && /pvBuildVolume\(pose, plan\)/.test(pvRoute) &&
+        /PV_VIEW_CACHE/.test(pvRoute) && /unchanged:\s*true/.test(pvRoute) && /source:\s*pm\.source/.test(pvRoute) &&
+        /minecraft-block_water_still/.test(src) && /minecraft-block_lava_still/.test(src) && /function pvVolumePlan\(/.test(src) &&
+        /id="pv"/.test(page.text) && /id="pvres"/.test(page.text) && /function pvRender\(/.test(page.text) && /function pvDecodeB64\(/.test(page.text) &&
+        /function pvOpen\(/.test(page.text) && /function pvQueueTextures\(/.test(page.text) && /function pvSampleTex\(/.test(page.text) &&
+        /PV_DRAW_SAMPLES/.test(page.text) && /function pvSchedule\(/.test(page.text) && /PV_POLL_MS=500/.test(page.text) &&
+        /water_still\|_leaves/.test(page.text) && /decorated_pot/.test(src) &&
+        /ih>16&&ih%16===0/.test(page.text) && /\/api\/playerview\?name=/.test(page.text) && /pvOpen\('/.test(page.text);
+      ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/0.5秒跟随，浏览器本地渲染且不依赖客户端上传', pvOk,
+        pvErr || JSON.stringify({ g: pvGrass, w: pvWater, gl: pvGlass, lf: pvLeaves, t: pvTorch, route: pvRoute.length }));
+    } catch (e) { ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/0.5秒跟随，浏览器本地渲染且不依赖客户端上传', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
   }
   try {
     const vm11 = require('vm');

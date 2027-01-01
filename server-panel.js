@@ -6873,6 +6873,8 @@ function worldSpawn() {
 const PV_R = 24, PV_DOWN = 12, PV_UP = 22;
 const PV_CHUNK_CACHE = new Map();
 const PV_CHUNK_CACHE_MAX = 220;
+const PV_VIEW_CACHE = new Map();
+const PV_VIEW_CACHE_MAX = 8;
 let PV_BIG0 = null;
 function pvBig0() { if (PV_BIG0 === null) { try { PV_BIG0 = BigInt(0); } catch (e) { PV_BIG0 = 0; } } return PV_BIG0; }
 function pvPaletteName(e) {
@@ -7030,7 +7032,12 @@ function pvBlockLook(name) {
   const n = String(name || '').replace(/^minecraft:/, '');
   if (!n || /^(air|cave_air|void_air|structure_void|barrier|light|moving_piston)$/.test(n)) return null;
   // 第一视角光线步进按整格方块求交：火把、门、栅栏、花草等非整格装饰如果按整格画会变成一堵墙，直接当空气跳过。
-  if (/(torch|lantern|candle|button|lever|sign|banner|pressure_plate|tripwire|redstone_wire|repeater|comparator|rail|door|trapdoor|fence|gate|glass_pane|iron_bars|ladder|vine|sapling|fern|tall_grass|short_grass|dandelion|poppy|tulip|orchid|allium|cornflower|lily|flower_pot|seagrass|kelp|sugar_cane|sweet_berry|crop|wheat|carrots|potatoes|beetroots|stem|nether_wart|berry|bush|mushroom$|fungus|roots$|sprouts|lichen|carpet|chain$|bell$|skull|head$|bed$|brewing_stand|cauldron|composter|lectern|anvil|daylight_detector|hopper$|snow$|leaf_litter|pink_petals|wildflowers|cactus_flower|spore_blossom|sculk_vein|resin_clump)/.test(n)) return null;
+  if (/(torch|lantern|candle|button|lever|sign|banner|pressure_plate|tripwire|redstone_wire|repeater|comparator|rail|door|trapdoor|fence|gate|glass_pane|iron_bars|ladder|vine|sapling|fern|tall_grass|short_grass|dandelion|poppy|tulip|orchid|allium|cornflower|lily|flower_pot|potted_|seagrass|kelp|sugar_cane|sweet_berry|crop|wheat|carrots|potatoes|beetroots|stem|nether_wart|berry|bush|mushroom$|fungus|roots$|sprouts|lichen|carpet|chain$|bell$|skull|head$|bed$|brewing_stand|cauldron|composter|lectern|anvil|daylight_detector|hopper$|snow$|leaf_litter|pink_petals|wildflowers|cactus_flower|spore_blossom|sculk_vein|resin_clump|decorated_pot)/.test(n)) return null;
+  // 0 实心，2 水（可透视、脚下/水面单独叠加蓝色），3 发光，4 玻璃/冰（透明或半透明），5 树叶（镂空贴图）
+  const FL = (n === 'water' || n === 'bubble_column') ? 2
+    : /^(glass|tinted_glass|ice|packed_ice|blue_ice|frosted_ice|.*_stained_glass)$/.test(n) ? 4
+    : /_leaves$/.test(n) ? 5
+    : /(torch|candle|lantern|glowstone|shroomlight|froglight|sea_lantern|lava|magma)/.test(n) ? 3 : 0;
   const EX = {
     grass_block: [116, 168, 78], dirt: [134, 96, 67], coarse_dirt: [128, 91, 63], rooted_dirt: [144, 104, 76],
     podzol: [116, 86, 54], mycelium: [125, 112, 126], farmland: [97, 66, 44], dirt_path: [150, 128, 90], path: [150, 128, 90],
@@ -7058,10 +7065,10 @@ function pvBlockLook(name) {
     moss_block: [105, 140, 54], cactus: [70, 130, 55], bamboo_block: [144, 160, 64],
     rail: [130, 125, 120], ladder: [150, 120, 80], vine: [70, 120, 50]
   };
-  if (EX[n]) return { c: EX[n], f: n === 'water' ? 2 : (/^(torch|wall_torch|lantern|soul_lantern|glowstone)$/.test(n) ? 3 : 0) };
+  if (EX[n]) return { c: EX[n], f: FL };
   if (/water|bubble_column/.test(n)) return { c: [52, 110, 190], f: 2 };
   if (/lava|magma/.test(n)) return { c: [214, 92, 24], f: 3 };
-  if (/_leaves$/.test(n)) return { c: [76, 132, 58], f: 0 };
+  if (/_leaves$/.test(n)) return { c: [76, 132, 58], f: 5 };
   if (/_planks$/.test(n)) return { c: [162, 128, 82], f: 0 };
   if (/(_log|_wood|_stem|_hyphae)$/.test(n)) return { c: [102, 82, 55], f: 0 };
   if (/(_wool|_carpet|_concrete|_concrete_powder)$/.test(n)) {
@@ -7073,10 +7080,10 @@ function pvBlockLook(name) {
     return { c: k ? WC[k] : [150, 150, 150], f: 0 };
   }
   if (/(_ore$|ore_)/.test(n)) return { c: [124, 124, 128], f: 0 };
-  if (/(glass|pane)/.test(n)) return { c: [190, 220, 230], f: 0 };
+  if (/(glass|pane)/.test(n)) return { c: [190, 220, 230], f: 4 };
   if (/(torch|candle|lantern|glowstone|shroomlight|froglight|sea_lantern)/.test(n)) return { c: [245, 210, 110], f: 3 };
   if (/(grass|moss|fern|vine|lily|bush|bamboo|sugar_cane|flower|poppy|dandelion|tulip|orchid|allium|cornflower|rose|berries|sapling)/.test(n)) return { c: [94, 150, 64], f: 0 };
-  if (/(snow|ice)/.test(n)) return { c: [222, 236, 245], f: 0 };
+  if (/(snow|ice)/.test(n)) return { c: [222, 236, 245], f: /ice/.test(n) ? 4 : 0 };
   if (/(sand|sandstone|quartz)/.test(n)) return { c: [212, 198, 158], f: 0 };
   if (/(brick|terracotta|mud)/.test(n)) return { c: [146, 92, 74], f: 0 };
   if (/(stone|deepslate|andesite|granite|diorite|tuff|cobble|copper|iron_block|gold_block|diamond_block|emerald_block)/.test(n)) return { c: [125, 125, 127], f: 0 };
@@ -7084,7 +7091,7 @@ function pvBlockLook(name) {
   let h = 0; for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
   return { c: pvHsl(h % 360, 0.22, 0.45), f: 0 };
 }
-function pvBuildVolume(pose) {
+function pvVolumePlan(pose) {
   const world = pvDimensionDir(pose.dim);
   if (!world) throw new Error('找不到维度「' + String(pose.dim || '?') + '」的区块目录');
   const pos = pose.pos || [];
@@ -7093,8 +7100,36 @@ function pvBuildVolume(pose) {
   const bx = Math.floor(eye[0]), by = Math.floor(eye[1]), bz = Math.floor(eye[2]);
   const minX = bx - PV_R, maxX = bx + PV_R, minY = by - PV_DOWN, maxY = by + PV_UP, minZ = bz - PV_R, maxZ = bz + PV_R;
   const dx = maxX - minX + 1, dy = maxY - minY + 1, dz = maxZ - minZ + 1;
+  const cx0 = Math.floor(minX / 16), cx1 = Math.floor(maxX / 16);
+  const cz0 = Math.floor(minZ / 16), cz1 = Math.floor(maxZ / 16);
+  const sigs = [], seen = new Set();
+  for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
+    const rx = Math.floor(cx / 32), rz = Math.floor(cz / 32), rk = rx + ',' + rz;
+    if (seen.has(rk)) continue; seen.add(rk);
+    const rf = path.join(world, 'region', 'r.' + rx + '.' + rz + '.mca');
+    try { const st = fs.statSync(rf); sigs.push(rk + ':' + st.mtimeMs + ':' + st.size); }
+    catch (e) { sigs.push(rk + ':0'); }
+  }
+  pvBlockTexData();
+  const key = String(pose.dim || '') + '|' + bx + ',' + by + ',' + bz + '|' + PV_TEX_SIG + '|' + sigs.join(';');
+  return { world, eye, bx, by, bz, minX, maxX, minY, maxY, minZ, maxZ, dx, dy, dz, cx0, cx1, cz0, cz1, key };
+}
+function pvPoseMeta(pose, eye) {
+  const pos = pose.pos || [];
+  return {
+    name: pose.name,
+    dim: String(pose.dim || 'minecraft:overworld').replace(/^minecraft:/, ''),
+    pos: pos.slice(0, 3).map(Number),
+    eye,
+    rot: Array.isArray(pose.rot) && pose.rot.length >= 2 ? pose.rot.slice(0, 2).map(Number) : [0, 0],
+    source: pose.source || 'live'
+  };
+}
+function pvBuildVolume(pose, plan) {
+  const P = plan || pvVolumePlan(pose);
+  const { world, eye, minX, maxX, minY, maxY, minZ, maxZ, dx, dy, dz, cx0, cx1, cz0, cz1 } = P;
   const vol = new Uint8Array(dx * dy * dz);
-  const colors = [[0, 0, 0]], flags = [0];
+  const colors = [[0, 0, 0]], flags = [0], textures = [null];
   const palMap = new Map();
   const paletteId = rawName => {
     const key = String(rawName || '').replace(/^minecraft:/, '');
@@ -7106,11 +7141,11 @@ function pvBuildVolume(pose) {
     const id = colors.length;
     colors.push(look.c.map(v => Math.max(0, Math.min(255, Math.round(v)))));
     flags.push(look.f || 0);
+    const tx = pvBlockTextures(key);
+    textures.push(tx ? { top: tx.top, side: tx.side, front: tx.front, bottom: tx.bottom } : null);
     palMap.set(key, id);
     return id;
   };
-  const cx0 = Math.floor(minX / 16), cx1 = Math.floor(maxX / 16);
-  const cz0 = Math.floor(minZ / 16), cz1 = Math.floor(maxZ / 16);
   for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
     const ch = pvChunk(world, cx, cz);
     if (!ch) continue;
@@ -7147,19 +7182,12 @@ function pvBuildVolume(pose) {
       }
     }
   }
-  const meta = {
-    name: pose.name,
-    dim: String(pose.dim || 'minecraft:overworld').replace(/^minecraft:/, ''),
-    pos: pos.slice(0, 3).map(Number),
-    eye,
-    rot: Array.isArray(pose.rot) && pose.rot.length >= 2 ? pose.rot.slice(0, 2).map(Number) : [0, 0],
-    source: pose.source || 'live'
-  };
+  const meta = pvPoseMeta(pose, eye);
   return {
     pose: meta,
     origin: [minX, minY, minZ],
     size: [dx, dy, dz],
-    colors, flags,
+    colors, flags, textures,
     data: Buffer.from(vol.buffer, vol.byteOffset, vol.byteLength).toString('base64')
   };
 }
@@ -7236,7 +7264,18 @@ function pvBlockTextures(rawName) {
   const ns = ci > 0 ? full.slice(0, ci) : 'minecraft';
   const id = ci > 0 ? full.slice(ci + 1) : full;
   const has = n => { const c = pvCleanTex(n); return c && d.set.has(c) ? c : ''; };
-  const direct = has(ns + '-block_' + id.replace(/\//g, '_'));
+  let direct = has(ns + '-block_' + id.replace(/\//g, '_'));
+  // 水/岩浆在物品库里只有动态静帧贴图，没有 block_water / block_lava 这个名字
+  if (!direct && ns === 'minecraft') {
+    if (id === 'water' || id === 'bubble_column') direct = has('minecraft-block_water_still');
+    else if (id === 'lava') direct = has('minecraft-block_lava_still');
+  }
+  // 箱子没有导出方块材质，物品图标回退会错映射成橡木木板：宁可走纯色兜底，也不要显示错误贴图
+  if (!direct && ns === 'minecraft' && /^(trapped_|ender_)?chest$/.test(id)) {
+    if (PV_TEX_CACHE.size > 4096) PV_TEX_CACHE.clear();
+    PV_TEX_CACHE.set(key, null);
+    return null;
+  }
   const primary = direct || has(d.tex[full]);
   const cubeRaw = Array.isArray(d.cube[full]) ? d.cube[full] : null;
   let top = '', side = '', front = '', bottom = '';
@@ -7247,7 +7286,7 @@ function pvBlockTextures(rawName) {
   }
   const base0 = primary || top || side;
   if (base0) {
-    const root = base0.replace(/_(top|side|front|bottom)$/i, '');
+    const root = base0.replace(/_(top|side|front|bottom)(?:_[a-z0-9]+)*$/i, '');
     if (!top) top = has(root + '_top') || base0;
     if (!side) side = has(root + '_side') || base0;
     if (!front) front = has(root + '_front');
@@ -7255,6 +7294,7 @@ function pvBlockTextures(rawName) {
       if (/^(grass_block|podzol|mycelium|farmland|dirt_path)$/.test(id)) bottom = has('minecraft-block_dirt');
       if (!bottom) bottom = has(root + '_bottom');
     }
+    if (!bottom && id === 'bone_block') bottom = top;
   }
   top = top || side || base0;
   side = side || top || base0;
@@ -7265,6 +7305,11 @@ function pvBlockTextures(rawName) {
   }
   front = front || side;
   bottom = bottom || side;
+  // 发射器/投掷器只导出了正面贴图，侧面和顶面沿用熔炉的石头底材，但不能把正面也画成熔炉
+  if (ns === 'minecraft' && (id === 'dispenser' || id === 'dropper')) {
+    const specialFront = has('minecraft-block_' + id + '_front');
+    if (specialFront) front = specialFront;
+  }
   const out = { top, side, front, bottom };
   if (PV_TEX_CACHE.size > 4096) PV_TEX_CACHE.clear();
   PV_TEX_CACHE.set(key, out);
@@ -10067,9 +10112,23 @@ WantedBy=multi-user.target
       }
       if (!pose) return send(404, { error: '看不到 ' + pn + ' 的视角：玩家不在线，存档里也没有带坐标的角色数据' + (pwarn ? '（' + pwarn.slice(0, 90) + '）' : '') });
       try {
-        const view = pvBuildVolume(pose);
-        view.name = pn; view.online = live; view.warning = pwarn; view.at = Date.now();
-        return send(200, view);
+        const plan = pvVolumePlan(pose);
+        const pm = pvPoseMeta(pose, plan.eye);
+        const etag = String(u.searchParams.get('etag') || '');
+        let view = PV_VIEW_CACHE.get(plan.key);
+        if (view && etag && etag === plan.key) {
+          PV_VIEW_CACHE.delete(plan.key); PV_VIEW_CACHE.set(plan.key, view);
+          // 玩家没挪到新方块、周围区块和材质库也没变：只回姿态，不再重传一百多 KB 的方块盒
+          return send(200, { unchanged: true, etag: plan.key, pose: pm, name: pn, online: live, source: pm.source, warning: pwarn, at: Date.now() });
+        }
+        if (!view) {
+          view = pvBuildVolume(pose, plan);
+          PV_VIEW_CACHE.set(plan.key, view);
+          if (PV_VIEW_CACHE.size > PV_VIEW_CACHE_MAX) PV_VIEW_CACHE.delete(PV_VIEW_CACHE.keys().next().value);
+        } else {
+          PV_VIEW_CACHE.delete(plan.key); PV_VIEW_CACHE.set(plan.key, view);
+        }
+        return send(200, Object.assign({}, view, { etag: plan.key, pose: pm, name: pn, online: live, source: pm.source, warning: pwarn, at: Date.now() }));
       } catch (e) {
         return send(500, { error: '生成视角失败：' + String(e && e.message || e).slice(0, 120) });
       }

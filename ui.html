@@ -983,6 +983,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
 #pvload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
   padding:16px;color:var(--txt);background:color-mix(in srgb,var(--surface) 88%,transparent);font-size:var(--fs-2);line-height:1.5}
 #pvbar{display:flex;align-items:center;gap:10px;padding:10px 12px 4px;flex-wrap:wrap}
+#pvbar select{width:auto;min-width:108px}
 #pvbar label.hint{margin:0;display:inline-flex;align-items:center;gap:4px;cursor:pointer}
 #pvnote{margin:0 12px 12px}
 body.lowfx #pvbox{background-color:var(--surface)}
@@ -1956,7 +1957,13 @@ body.lowfx #wvbox{background-color:var(--surface)}
     <div id="pvbar">
       <button class="b sm go" onclick="pvLoad()">刷新视角</button>
       <button class="b sm" onclick="wvFromPV()">自由浏览世界</button>
-      <label class="hint"><input type="checkbox" id="pvauto" checked onchange="pvSchedule()"> 实时跟随（1 秒）</label>
+      <label class="hint" title="实时读取在线玩家坐标/朝向；面板在后台标签页时自动暂停"><input type="checkbox" id="pvauto" checked onchange="pvAutoChange()"> 实时跟随（0.5 秒）</label>
+      <select id="pvres" onchange="pvSetRes(this.value)" title="渲染分辨率：越高越清晰，单帧耗时也越高；选一次会自动记住">
+        <option value="0">流畅 320×180</option>
+        <option value="1" selected>标准 400×225</option>
+        <option value="2">清晰 480×270</option>
+        <option value="3">超清 640×360</option>
+      </select>
       <span class="hint" id="pvmeta" style="margin-left:auto"></span>
     </div>
     <p class="hint" id="pvnote">用服务端存档方块和玩家实时坐标/朝向在浏览器本地渲染的第一人称画面，不需要客户端装模组或上传截图；离线玩家显示存档里的上次视角。</p>
@@ -2992,53 +2999,121 @@ setNames(players.map(p=>p.name));
   ${btn('封',"plAct('ban','"+jslit(p.name)+"')","dg")}</td></tr>`).join('')}</table>`
  :(r.offline?emptyBox('server','服务器没在跑','连不上 RCON —— 把服务端启动起来后这里会列出在线玩家')
     :emptyBox('user','当前没人在线','上面「刷新」立刻再看一次；人进服时这里会自动出现行'));}catch(e){$('online').innerHTML='<span style="color:var(--err)">'+esc(e.message)+'</span>';}}
-// ==================== 玩家第一人称视角（服务端方块 + 本地光线步进渲染，不上传客户端截图） ====================
-let PV_NAME='', PV_DATA=null, PV_TIMER=0, PV_BUSY=false, PV_REQ=0, PV_RETURN=null;
-function pvSchedule(){
-  if(PV_TIMER){clearInterval(PV_TIMER);PV_TIMER=0;}
+// ==================== 玩家第一人称视角（服务端区块与实时姿态 + 本地光线步进，支持真实贴图/水面与透明方块） ====================
+let PV_NAME='', PV_DATA=null, PV_TIMER=0, PV_BUSY=false, PV_REQ=0, PV_RETURN=null, PV_ETAG='';
+let PV_GEN=0, PV_TEX=[], PV_TEX_GEN=0, PV_REDRAW=0, PV_DRAW_MS=0, PV_DRAW_SAMPLES=[], PV_QL=1, PV_RAYS=null, PV_IMG=null, PV_SIG='';
+const PV_RES=[[320,180],[400,225],[480,270],[640,360]];
+const PV_POLL_MS=500;
+function pvPoseSig(pose){
+  pose=pose||{};
+  const pos=Array.isArray(pose.pos)?pose.pos:[], rot=Array.isArray(pose.rot)?pose.rot:[0,0];
+  return String(pose.dim||'')+'|'+pos.join(',')+'|'+rot.join(',');
+}
+function pvUpdateMeta(r){
+  const mt=$('pvmeta'); if(!mt)return;
+  const pose=r&&r.pose||{}, pos=Array.isArray(pose.pos)?pose.pos:[];
+  const rot=Array.isArray(pose.rot)?pose.rot:[0,0];
+  const coords=pos.slice(0,3).map(x=>Number(x).toFixed(1)).join(', ');
+  const txt=(pose.dim||'?')+' · '+coords+' · 朝向 '+Number(rot[0]||0).toFixed(0)+'° / 俯仰 '+Number(rot[1]||0).toFixed(0)+'°'+(PV_DRAW_MS?' · '+Math.round(PV_DRAW_MS)+'ms':'');
+  if(mt.textContent!==txt)mt.textContent=txt;
+}
+function pvSchedule(delay){
+  if(PV_TIMER){clearTimeout(PV_TIMER);PV_TIMER=0;}
   const m=$('pv'); if(!m||!m.classList.contains('on'))return;
-  if($('pvauto')&&$('pvauto').checked)PV_TIMER=setInterval(()=>pvLoad(),1000);
+  if(!$('pvauto')||!$('pvauto').checked)return;
+  if(document.hidden)return;
+  const wait=(typeof delay==='number'&&delay>=0)?delay:PV_POLL_MS;
+  PV_TIMER=setTimeout(async()=>{
+    PV_TIMER=0;
+    const m2=$('pv'); if(!m2||!m2.classList.contains('on'))return;
+    if(!$('pvauto')||!$('pvauto').checked)return;
+    if(document.hidden)return;
+    if(PV_BUSY){pvSchedule(120);return;}
+    const t0=performance.now();
+    await pvLoad();
+    if(PV_TIMER)return;
+    if(!$('pvauto')||!$('pvauto').checked||document.hidden)return;
+    // 按「发起→发起」节奏补下一次，RCON 本身再慢也不把 0.5 秒拖成 0.5 秒 + 请求耗时
+    pvSchedule(Math.max(80,PV_POLL_MS-(performance.now()-t0)));
+  },wait);
+}
+function pvAutoChange(){
+  const cb=$('pvauto'); const on=!!(cb&&cb.checked);
+  try{localStorage.setItem('mcpanel_pvauto',on?'1':'0');}catch(e){}
+  if(on)pvLoad();
+  pvSchedule();
+}
+function pvSetRes(v,quiet){
+  v=Number(v); if(!Number.isFinite(v))v=1; v=Math.max(0,Math.min(PV_RES.length-1,v|0));
+  PV_QL=v;
+  const cv=$('pvc');
+  if(cv){const r=PV_RES[v]; if(cv.width!==r[0]||cv.height!==r[1]){cv.width=r[0];cv.height=r[1];} PV_IMG=null;}
+  const sel=$('pvres'); if(sel&&String(sel.value)!==String(v))sel.value=String(v);
+  try{localStorage.setItem('mcpanel_pvres',String(v));}catch(e){}
+  if(!quiet&&PV_DATA&&$('pv')&&$('pv').classList.contains('on'))pvRender(PV_DATA);
 }
 function pvOpen(name){
   name=String(name||'').trim(); if(!name)return;
   const m=$('pv'); if(!m)return;
   PV_RETURN=document.activeElement||null;
-  PV_NAME=name; PV_DATA=null; PV_REQ++; PV_BUSY=false;
+  PV_NAME=name; PV_DATA=null; PV_ETAG=''; PV_REQ++; PV_BUSY=false; PV_GEN++; PV_TEX=[]; PV_TEX_GEN++; PV_SIG='';
+  if(PV_REDRAW){clearTimeout(PV_REDRAW);PV_REDRAW=0;}
+  PV_DRAW_MS=0; PV_DRAW_SAMPLES=[];
   $('pvtitle').textContent='玩家视角 · '+name;
   $('pvv').textContent=''; $('pvv').className='tag';
   $('pvmeta').textContent='';
   $('pvload').style.display='flex'; $('pvload').textContent='正在读取 '+name+' 的位置和世界方块…';
+  let savedRes=1; try{const s=localStorage.getItem('mcpanel_pvres'); if(s!==null&&Number.isFinite(+s))savedRes=+s;}catch(e){}
+  pvSetRes(savedRes,true);
+  let auto=true; try{if(localStorage.getItem('mcpanel_pvauto')==='0')auto=false;}catch(e){}
+  if($('pvauto'))$('pvauto').checked=auto;
   const cv=$('pvc');
   if(cv){const c=cv.getContext('2d'); if(c)c.clearRect(0,0,cv.width,cv.height);}
   m.classList.add('on');
-  if($('pvauto'))$('pvauto').checked=true;
   pvLoad(); pvSchedule();
 }
 function pvClose(){
   const m=$('pv'); if(m)m.classList.remove('on');
-  if(PV_TIMER){clearInterval(PV_TIMER);PV_TIMER=0;}
-  PV_REQ++; PV_BUSY=false; PV_NAME='';
+  if(PV_TIMER){clearTimeout(PV_TIMER);PV_TIMER=0;}
+  if(PV_REDRAW){clearTimeout(PV_REDRAW);PV_REDRAW=0;}
+  PV_REQ++; PV_BUSY=false; PV_NAME=''; PV_ETAG=''; PV_DATA=null; PV_GEN++; PV_TEX=[]; PV_TEX_GEN++; PV_SIG=''; PV_DRAW_MS=0; PV_DRAW_SAMPLES=[];
   if(PV_RETURN&&PV_RETURN.isConnected&&PV_RETURN.focus){try{PV_RETURN.focus();}catch(e){}}
 }
 async function pvLoad(){
   const m=$('pv'); if(!m||!m.classList.contains('on')||!PV_NAME)return;
+  if(document.hidden)return;
   if(PV_BUSY)return;
   PV_BUSY=true; const my=++PV_REQ;
   try{
-    const r=await api('/api/playerview?name='+encodeURIComponent(PV_NAME));
+    let url='/api/playerview?name='+encodeURIComponent(PV_NAME);
+    if(PV_ETAG)url+='&etag='+encodeURIComponent(PV_ETAG);
+    const r=await api(url);
     if(my!==PV_REQ||!m.classList.contains('on'))return;
-    PV_DATA=r;
+    const full=!r.unchanged||!PV_DATA;
+    if(!full){
+      // 玩家只在原地转身/没换方块：服务端只回姿态，客户端保留已解码的方块盒和贴图
+      PV_DATA.pose=r.pose||PV_DATA.pose;
+      PV_DATA.online=r.online; PV_DATA.source=r.source||r.pose&&r.pose.source||PV_DATA.source;
+      PV_DATA.warning=r.warning; PV_DATA.at=r.at; if(r.etag)PV_ETAG=r.etag;
+    }else{
+      PV_DATA=r; PV_ETAG=r.etag||'';
+      PV_TEX=[]; PV_TEX_GEN++; PV_DRAW_MS=0; PV_DRAW_SAMPLES=[];
+      pvQueueTextures(r);
+    }
     const ld=$('pvload'); if(ld)ld.style.display='none';
-    const pose=r.pose||{}, pos=Array.isArray(pose.pos)?pose.pos:[];
-    const rot=Array.isArray(pose.rot)?pose.rot:[0,0];
-    const coords=pos.slice(0,3).map(x=>Number(x).toFixed(1)).join(', ');
+    const live=PV_DATA.source==='live'||(PV_DATA.pose&&PV_DATA.pose.source==='live');
     $('pvtitle').textContent='玩家视角 · '+PV_NAME;
-    $('pvv').textContent=r.source==='live'?'实时位置':'存档位置';
-    $('pvv').className='tag '+(r.source==='live'?'o':'y');
-    $('pvmeta').textContent=(pose.dim||'?')+' · '+coords+' · 朝向 '+Number(rot[0]||0).toFixed(0)+'° / 俯仰 '+Number(rot[1]||0).toFixed(0)+'°';
+    $('pvv').textContent=live?'实时位置':'存档位置';
+    $('pvv').className='tag '+(live?'o':'y');
+    pvUpdateMeta(PV_DATA);
     const note=$('pvnote');
-    if(note)note.textContent=(r.warning?r.warning+' · ':'')+'用服务端存档方块和玩家坐标/朝向在浏览器本地渲染的第一人称画面，不需要客户端装模组或上传截图。';
-    pvRender(r);
+    if(note){
+      const nt=(PV_DATA.warning?PV_DATA.warning+' · ':'')+'用服务端存档方块、真实贴图和玩家坐标/朝向在浏览器本地渲染的第一人称画面，水/玻璃/树叶可透视，不需要客户端装模组或上传截图。';
+      if(note.textContent!==nt)note.textContent=nt;
+    }
+    const sig=pvPoseSig(PV_DATA.pose);
+    if(full||sig!==PV_SIG||!PV_DRAW_MS){PV_SIG=sig;pvRender(PV_DATA);}
+    else pvUpdateMeta(PV_DATA);
   }catch(e){
     if(my!==PV_REQ)return;
     const msg=String(e&&e.message||e).slice(0,130);
@@ -3051,80 +3126,188 @@ async function pvLoad(){
 function pvDecodeB64(s){
   try{const bin=atob(String(s||''));const a=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);return a;}catch(e){return new Uint8Array(0);}
 }
-function pvRender(v){
-  const cv=$('pvc'); if(!cv)return;
-  const c=cv.getContext('2d'); if(!c)return;
-  const W=cv.width,H=cv.height, img=c.createImageData(W,H), px=img.data;
-  const vol=pvDecodeB64(v.data), colors=v.colors||[], flags=v.flags||[];
-  const org=v.origin||[0,0,0], sz=v.size||[1,1,1];
-  const ox=+org[0], oy=+org[1], oz=+org[2], sx=+sz[0], sy=+sz[1], szn=+sz[2];
-  if(!vol.length||sx<=0||sy<=0||szn<=0){c.clearRect(0,0,W,H);return;}
-  const pose=v.pose||{}, eye=pose.eye||[0,0,0], rot=pose.rot||[0,0];
-  const ex=+eye[0], ey=+eye[1], ez=+eye[2];
-  const yaw=+rot[0]||0, pitch=+rot[1]||0;
+function pvQueueTextures(v){
+  const gen=PV_TEX_GEN;
+  const tex=Array.isArray(v&&v.textures)?v.textures:[];
+  if(!tex.length)return;
+  const colors=v.colors||[];
+  for(let id=1;id<tex.length;id++){
+    const t=tex[id]; if(!t)continue;
+    const names=[];
+    for(const n of [t.top,t.side,t.front,t.bottom]){const c=wvTexClean(n); if(c&&names.indexOf(c)<0)names.push(c);}
+    if(!names.length)continue;
+    Promise.all(names.map(wvLoadTexRaw)).then(arr=>{
+      if(gen!==PV_TEX_GEN)return;
+      const map={}; for(let i=0;i<names.length;i++)map[names[i]]=arr[i];
+      const col=colors[id]||[128,128,128];
+      const cr=col[0]|0,cg=col[1]|0,cb=col[2]|0;
+      const pick=(n,fb)=>{const nm=n||fb; return nm&&map[nm]?wvTintTex(map[nm],nm,cr,cg,cb):null;};
+      const pk={top:pick(t.top,t.side),side:pick(t.side,t.top),front:pick(t.front,t.side),bottom:pick(t.bottom,t.side)};
+      if(pk.side||pk.top){PV_TEX[id]=pk;pvRequestRedraw();}
+    }).catch(()=>{});
+  }
+}
+function pvRequestRedraw(){
+  if(PV_REDRAW)return;
+  PV_REDRAW=setTimeout(()=>{
+    PV_REDRAW=0;
+    const m=$('pv'); if(!m||!m.classList.contains('on')||!PV_DATA)return;
+    pvRender(PV_DATA);
+  },40);
+}
+function pvChooseTex(pack,axis,dir){
+  if(!pack)return null;
+  if(axis===1)return dir<0?(pack.top||pack.side):(pack.bottom||pack.side);
+  if(axis===2&&dir>0&&pack.front)return pack.front;
+  return pack.side;
+}
+function pvSampleTex(txo,axis,dir,hx,hy,hz,mip){
+  let pu,pv;
+  if(axis===1){pu=hx-Math.floor(hx);pv=hz-Math.floor(hz);}
+  else if(axis===0){pu=hz-Math.floor(hz);pv=1-(hy-Math.floor(hy));}
+  else {pu=hx-Math.floor(hx);pv=1-(hy-Math.floor(hy));}
+  if(pu<0)pu=0;else if(pu>0.9999)pu=0.9999;
+  if(pv<0)pv=0;else if(pv>0.9999)pv=0.9999;
+  const L=txo.lv[mip]||txo.lv[0];
+  let xi=(pu*L.w)|0,yi=(pv*L.h)|0;
+  if(xi>=L.w)xi=L.w-1; if(yi>=L.h)yi=L.h-1;
+  const o=(yi*L.w+xi)*4, d=L.d;
+  return ((d[o+3]<<24)|(d[o]<<16)|(d[o+1]<<8)|d[o+2])>>>0;
+}
+function pvGetRays(W,H,yaw,pitch){
+  if(PV_RAYS&&PV_RAYS.w===W&&PV_RAYS.h===H&&PV_RAYS.yaw===yaw&&PV_RAYS.pitch===pitch)return PV_RAYS;
   const yr=yaw*Math.PI/180, pr=pitch*Math.PI/180, cp=Math.cos(pr);
   const fx=-Math.sin(yr)*cp, fy=-Math.sin(pr), fz=Math.cos(yr)*cp;
   const hl=Math.sqrt(fx*fx+fz*fz)||1;
   const rx=-fz/hl, rz=fx/hl;
   const ux=-rz*fy, uy=rz*fx-rx*fz, uz=rx*fy;
-  const maxDist=Math.min(30, Math.max(sx,szn)*0.55);
-  const tanY=Math.tan(58*Math.PI/360), tanX=tanY*W/H;
-  const skyTop=[102,154,222], skyHor=[194,220,246];
+  const tanY=Math.tan(70*Math.PI/360), tanX=tanY*W/H;
+  const dirs=new Float32Array(W*H*3);
+  let q=0;
   for(let j=0;j<H;j++){
     const ny=1-2*(j+0.5)/H, vy=ny*tanY;
     for(let i=0;i<W;i++){
       const nx=2*(i+0.5)/W-1;
-      let dx=fx+rx*nx*tanX+ux*vy;
-      let dy=fy+uy*vy;
-      let dz=fz+rz*nx*tanX+uz*vy;
-      const inv=1/Math.sqrt(dx*dx+dy*dy+dz*dz); dx*=inv; dy*=inv; dz*=inv;
+      let dx=fx+rx*nx*tanX+ux*vy, dy=fy+uy*vy, dz=fz+rz*nx*tanX+uz*vy;
+      const inv=1/Math.sqrt(dx*dx+dy*dy+dz*dz);
+      dirs[q++]=dx*inv; dirs[q++]=dy*inv; dirs[q++]=dz*inv;
+    }
+  }
+  PV_RAYS={w:W,h:H,yaw:yaw,pitch:pitch,dirs:dirs};
+  return PV_RAYS;
+}
+function pvRender(v){
+  const cv=$('pvc'); if(!cv)return;
+  const c=cv.getContext('2d'); if(!c)return;
+  if(!v||(!v._vol&&!v.data))return;
+  const t0=performance.now();
+  const W=cv.width,H=cv.height;
+  const vol=v._vol instanceof Uint8Array?v._vol:(v._vol=pvDecodeB64(v.data));
+  const colors=v.colors||[], flags=v.flags||[];
+  const org=v.origin||[0,0,0], sz=v.size||[1,1,1];
+  const ox=+org[0],oy=+org[1],oz=+org[2],sx=+sz[0],sy=+sz[1],szn=+sz[2];
+  if(!vol.length||sx<=0||sy<=0||szn<=0){c.clearRect(0,0,W,H);return;}
+  const pose=v.pose||{}, eye=pose.eye||[0,0,0], rot=pose.rot||[0,0];
+  const ex=+eye[0],ey=+eye[1],ez=+eye[2];
+  const yaw=+rot[0]||0,pitch=+rot[1]||0;
+  const R=pvGetRays(W,H,yaw,pitch), dirs=R.dirs;
+  let img=PV_IMG;
+  if(!img||img.width!==W||img.height!==H){img=c.createImageData(W,H);PV_IMG=img;}
+  const px=img.data;
+  const dim=String(pose.dim||v.dim||'overworld');
+  let skyTop=[102,154,222], skyHor=[194,220,246];
+  if(dim.includes('the_nether')){skyTop=[65,28,28];skyHor=[132,65,48];}
+  else if(dim.includes('the_end')){skyTop=[25,21,38];skyHor=[72,58,98];}
+  const maxDist=Math.min(28,Math.max(sx,szn)*0.58), invMax=1/maxDist;
+  const texArr=PV_TEX||[];
+  const eyeLx=Math.floor(ex)-ox, eyeLy=Math.floor(ey)-oy, eyeLz=Math.floor(ez)-oz;
+  let eyeId=0;
+  if(eyeLx>=0&&eyeLy>=0&&eyeLz>=0&&eyeLx<sx&&eyeLy<sy&&eyeLz<szn)eyeId=vol[eyeLx+eyeLz*sx+eyeLy*sx*szn]||0;
+  const eyeInWater=!!(eyeId&&flags[eyeId]===2);
+  const waterCol=eyeInWater&&colors[eyeId]?colors[eyeId]:[52,110,190];
+  let p=0;
+  for(let j=0;j<H;j++){
+    for(let i=0;i<W;i++){
+      const dx=dirs[p++],dy=dirs[p++],dz=dirs[p++];
       const skyT=Math.max(0,Math.min(1,0.48+dy*1.55));
       const skyR=skyHor[0]+(skyTop[0]-skyHor[0])*skyT;
       const skyG=skyHor[1]+(skyTop[1]-skyHor[1])*skyT;
       const skyB=skyHor[2]+(skyTop[2]-skyHor[2])*skyT;
-      let bx=Math.floor(ex), by=Math.floor(ey), bz=Math.floor(ez);
-      let hitId=0, hitAxis=1, hitDir=1, hitT=0;
-      const lx0=bx-ox, ly0=by-oy, lz0=bz-oz;
-      if(lx0>=0&&ly0>=0&&lz0>=0&&lx0<sx&&ly0<sy&&lz0<szn){
-        const id0=vol[lx0+lz0*sx+ly0*sx*szn];
-        if(id0){hitId=id0;hitT=0.01;}
-      }
-      if(!hitId){
-        const stepX=dx>=0?1:-1, stepY=dy>=0?1:-1, stepZ=dz>=0?1:-1;
-        const tdx=dx!==0?Math.abs(1/dx):1e30, tdy=dy!==0?Math.abs(1/dy):1e30, tdz=dz!==0?Math.abs(1/dz):1e30;
-        let tmx=dx>0?(bx+1-ex)*tdx:(dx<0?(ex-bx)*tdx:1e30);
-        let tmy=dy>0?(by+1-ey)*tdy:(dy<0?(ey-by)*tdy:1e30);
-        let tmz=dz>0?(bz+1-ez)*tdz:(dz<0?(ez-bz)*tdz:1e30);
-        let t=0;
-        for(let st=0;st<96;st++){
-          if(tmx<tmy&&tmx<tmz){t=tmx;bx+=stepX;tmx+=tdx;hitAxis=0;hitDir=stepX;}
-          else if(tmy<tmz){t=tmy;by+=stepY;tmy+=tdy;hitAxis=1;hitDir=stepY;}
-          else {t=tmz;bz+=stepZ;tmz+=tdz;hitAxis=2;hitDir=stepZ;}
-          if(t>maxDist)break;
-          const lx=bx-ox, ly=by-oy, lz=bz-oz;
-          if(lx<0||ly<0||lz<0||lx>=sx||ly>=sy||lz>=szn)break;
-          const id=vol[lx+lz*sx+ly*sx*szn];
-          if(id){hitId=id;hitT=t;break;}
+      let bx=Math.floor(ex),by=Math.floor(ey),bz=Math.floor(ez);
+      const stepX=dx>=0?1:-1, stepY=dy>=0?1:-1, stepZ=dz>=0?1:-1;
+      const tdx=dx!==0?Math.abs(1/dx):1e30, tdy=dy!==0?Math.abs(1/dy):1e30, tdz=dz!==0?Math.abs(1/dz):1e30;
+      let tmx=dx>0?(bx+1-ex)*tdx:(dx<0?(ex-bx)*tdx:1e30);
+      let tmy=dy>0?(by+1-ey)*tdy:(dy<0?(ey-by)*tdy:1e30);
+      let tmz=dz>0?(bz+1-ez)*tdz:(dz<0?(ez-bz)*tdz:1e30);
+      let t=0, ax=1, ad=1;
+      let hitId=0,hitAxis=1,hitDir=1,hitT=0,hitTr=0,hitTg=0,hitTb=0,hitTa=255,hitHasTex=false;
+      let whT=-1,whAxis=1,whDir=1,whId=0,whHx=0,whHy=0,whHz=0;
+      for(let st=0;st<128;st++){
+        if(tmx<tmy&&tmx<tmz){t=tmx;bx+=stepX;tmx+=tdx;ax=0;ad=stepX;}
+        else if(tmy<tmz){t=tmy;by+=stepY;tmy+=tdy;ax=1;ad=stepY;}
+        else {t=tmz;bz+=stepZ;tmz+=tdz;ax=2;ad=stepZ;}
+        if(t>maxDist)break;
+        const lx=bx-ox, ly=by-oy, lz=bz-oz;
+        if(lx<0||ly<0||lz<0||lx>=sx||ly>=sy||lz>=szn)break;
+        const id=vol[lx+lz*sx+ly*sx*szn];
+        if(!id)continue;
+        const fl=flags[id]||0;
+        if(fl===2){
+          if(whT<0&&!eyeInWater){whT=t;whAxis=ax;whDir=ad;whId=id;whHx=ex+dx*t;whHy=ey+dy*t;whHz=ez+dz*t;}
+          continue;
         }
+        const pack=texArr[id];
+        const txo=pack?pvChooseTex(pack,ax,ad):null;
+        let tr=0,tg=0,tb=0,ta=255,has=false;
+        if(txo&&txo.lv){
+          const s=pvSampleTex(txo,ax,ad,ex+dx*t,ey+dy*t,ez+dz*t,t>20?2:(t>10?1:0));
+          ta=(s>>>24)&255; tr=(s>>>16)&255; tg=(s>>>8)&255; tb=s&255; has=true;
+          if((fl===4||fl===5)&&ta<40)continue;
+        }
+        hitId=id;hitAxis=ax;hitDir=ad;hitT=t;hitTr=tr;hitTg=tg;hitTb=tb;hitTa=ta;hitHasTex=has;
+        break;
       }
-      let r=skyR,g=skyG,b=skyB;
+      let r,g,b;
       if(hitId){
-        const col=colors[hitId]||[128,128,128];
-        const fl=flags[hitId]||0;
+        const col=colors[hitId]||[128,128,128], fl=flags[hitId]||0;
         let sh=hitAxis===1?(hitDir<0?0.98:0.62):(hitAxis===0?0.82:0.9);
         if(fl===3)sh=Math.max(sh,1.03);
-        if(fl!==3){
+        else if(fl!==4&&fl!==5){
           const hn=((bx*73856093)^(by*19349663)^(bz*83492791))>>>0;
           sh*=0.935+(hn%97)/97*0.105;
         }
-        const fog=Math.min(0.55,Math.pow(hitT/maxDist,2)*0.5);
-        r=col[0]*sh; g=col[1]*sh; b=col[2]*sh;
-        r=r*(1-fog)+skyR*fog; g=g*(1-fog)+skyG*fog; b=b*(1-fog)+skyB*fog;
+        let cr,cg,cb,af=1;
+        if(hitHasTex){cr=hitTr*sh;cg=hitTg*sh;cb=hitTb*sh;af=hitTa/255;}
+        else{cr=col[0]*sh;cg=col[1]*sh;cb=col[2]*sh;if(fl===4)af=0.32;}
+        if(af<1){cr=cr*af+skyR*(1-af);cg=cg*af+skyG*(1-af);cb=cb*af+skyB*(1-af);}
+        const fog=Math.min(0.55,Math.pow(hitT*invMax,2)*0.5);
+        r=cr*(1-fog)+skyR*fog; g=cg*(1-fog)+skyG*fog; b=cb*(1-fog)+skyB*fog;
+      }else{r=skyR;g=skyG;b=skyB;}
+      if(!eyeInWater&&whT>=0){
+        const wp=texArr[whId];
+        const wtx=wp?pvChooseTex(wp,whAxis,whDir):null;
+        let wr,wg,wb,wa;
+        if(wtx&&wtx.lv){
+          const s=pvSampleTex(wtx,whAxis,whDir,whHx,whHy,whHz,whT>20?2:(whT>10?1:0));
+          const ta=(s>>>24)&255;
+          wr=(s>>>16)&255; wg=(s>>>8)&255; wb=s&255; wa=(ta/255)*0.82;
+        }else{
+          const wc=colors[whId]||[52,110,190];
+          wr=wc[0]; wg=wc[1]; wb=wc[2]; wa=0.52;
+        }
+        const wf=Math.min(0.35,Math.pow(whT*invMax,2)*0.25);
+        wr=wr*(1-wf)+skyR*wf; wg=wg*(1-wf)+skyG*wf; wb=wb*(1-wf)+skyB*wf;
+        r=wr*wa+r*(1-wa); g=wg*wa+g*(1-wa); b=wb*wa+b*(1-wa);
+      }
+      if(eyeInWater){
+        r=r*0.68+waterCol[0]*0.32; g=g*0.68+waterCol[1]*0.32; b=b*0.68+waterCol[2]*0.32;
+        const uf=Math.min(0.62,(hitId?hitT*invMax:0.9)*0.62);
+        r=r*(1-uf)+waterCol[0]*uf; g=g*(1-uf)+waterCol[1]*uf; b=b*(1-uf)+waterCol[2]*uf;
       }
       const k=(j*W+i)*4;
-      px[k]=Math.max(0,Math.min(255,r));
-      px[k+1]=Math.max(0,Math.min(255,g));
-      px[k+2]=Math.max(0,Math.min(255,b));
+      px[k]=r<0?0:(r>255?255:r);
+      px[k+1]=g<0?0:(g>255?255:g);
+      px[k+2]=b<0?0:(b>255?255:b);
       px[k+3]=255;
     }
   }
@@ -3133,7 +3316,13 @@ function pvRender(v){
   c.lineWidth=1.5;c.strokeStyle='rgba(255,255,255,.85)';c.shadowColor='rgba(0,0,0,.6)';c.shadowBlur=2;
   c.beginPath();c.moveTo(W/2-7,H/2);c.lineTo(W/2+7,H/2);c.moveTo(W/2,H/2-7);c.lineTo(W/2,H/2+7);c.stroke();
   c.restore();
+  const ms=performance.now()-t0;
+  PV_DRAW_SAMPLES.push(ms); if(PV_DRAW_SAMPLES.length>5)PV_DRAW_SAMPLES.shift();
+  const srt=PV_DRAW_SAMPLES.slice().sort((a,b)=>a-b);
+  PV_DRAW_MS=srt[srt.length>>1];
+  pvUpdateMeta(v);
 }
+
 // ==================== 世界实时浏览（区块流式加载 + 本地实时渲染，可飞行/传送查看整个世界） ====================
 const WV_R=3, WV_VIEW=36, WV_KOFF=2097152, WV_KMUL=4194304;
 const WV_RES=[[240,135],[320,180],[400,225],[480,270],[640,360]];
@@ -3175,7 +3364,9 @@ function wvMakeTex(img){
     if(!WV_TEXCV){WV_TEXCV=document.createElement('canvas');WV_TEXCV.width=16;WV_TEXCV.height=16;}
     const cx=WV_TEXCV.getContext('2d',{willReadFrequently:true}); if(!cx)return null;
     cx.imageSmoothingEnabled=false; cx.clearRect(0,0,16,16);
-    cx.drawImage(img,0,0,16,16);
+    const iw=img.naturalWidth||img.width||16, ih=img.naturalHeight||img.height||16;
+    if(iw===16&&ih>16&&ih%16===0)cx.drawImage(img,0,0,16,16,0,0,16,16); // 动画贴图只取第一帧，别把整条动作压进 16×16
+    else cx.drawImage(img,0,0,16,16);
     const d0=cx.getImageData(0,0,16,16).data;
     const lv=[{d:d0,w:16,h:16}];
     let pd=d0,pw=16;
@@ -3202,7 +3393,7 @@ function wvMakeTex(img){
   }catch(e){return null;}
 }
 function wvTexTintable(name){
-  return /(?:grass_block_top|_leaves)$/.test(String(name||''));
+  return /(?:grass_block_top|water_still|_leaves)$/.test(String(name||''));
 }
 function wvTintTex(obj,name,cr,cg,cb){
   if(!obj||!obj.gray||!wvTexTintable(name))return obj;
@@ -6332,6 +6523,7 @@ async function openLog(){
 }
 addEventListener('keydown',e=>{if(e.key==='Escape'){const wv=document.getElementById('wv');if(wv&&wv.classList.contains('on')){wvClose();return;}const pv=document.getElementById('pv');if(pv&&pv.classList.contains('on')){pvClose();return;}const p=document.getElementById('pick');if(p&&p.classList.contains('on')){pickClose();return;}const b=document.getElementById('chlog');if(b&&b.classList.contains('on'))b.classList.remove('on');}});
 {const pvEl=document.getElementById('pv');if(pvEl)pvEl.addEventListener('click',e=>{if(e.target===pvEl)pvClose();});}
+document.addEventListener('visibilitychange',()=>{const m=document.getElementById('pv');if(!m||!m.classList.contains('on'))return;if(document.hidden){if(PV_TIMER){clearTimeout(PV_TIMER);PV_TIMER=0;}}else if($('pvauto')&&$('pvauto').checked&&!PV_TIMER){pvLoad();pvSchedule();}});
 {const wvEl=document.getElementById('wv');if(wvEl)wvEl.addEventListener('click',e=>{if(e.target===wvEl)wvClose();});
  const wc=document.getElementById('wvc');
  if(wc){wc.addEventListener('pointerdown',wvPointerDown);wc.addEventListener('pointermove',wvPointerMove);
