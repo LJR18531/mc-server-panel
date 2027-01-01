@@ -315,18 +315,19 @@ process.on('unhandledRejection', crash);
     const nr = await req({ path: '/api/worldchunk?dim=' + encodeURIComponent('minecraft:no_such_dim') + '&cx=0&cz=0', headers: A });
     ok('GET /api/worldchunk 不存在的维度返回 404', nr.status === 404, 'HTTP ' + nr.status);
     const ps = page.text;
-    ok('世界浏览渲染使用 16 格对齐的粗占用网格 + 空块跳跃 + 自适应分辨率',
+    ok('世界浏览渲染使用 4 格对齐的细占用网格 + 空块跳跃 + 自适应分辨率',
       /const WV_RES=\[\[240,135\],\[320,180\],\[400,225\],\[480,270\],\[640,360\]\]/.test(ps)
-      && /WV_COCC=new Uint8Array\(\(WV_VX>>4\)\*\(WV_VZ>>4\)\*\(WV_VY>>4\)\)/.test(ps)
-      && /const CS=16, CX=WV_VX>>4, CY=WV_VY>>4, CZ=WV_VZ>>4/.test(ps)
-      && /if\(cellEmpty\)\{/.test(ps) && /WV_QL_HOLD/.test(ps) && /wvUpdateHUD\(false\)/.test(ps));
+      && /WV_COCC=new Uint8Array\(\(WV_VX>>2\)\*\(WV_VZ>>2\)\*\(WV_VY>>2\)\)/.test(ps)
+      && /const CS=4, CX=WV_VX>>2, CY=WV_VY>>2, CZ=WV_VZ>>2/.test(ps)
+      && /if\(cellEmpty\)\{/.test(ps) && /WV_QL_HOLD/.test(ps) && /wvUpdateHUD\(false\)/.test(ps)
+      && /WV_IMG32/.test(ps));
     ok('世界浏览按面采样真实方块贴图（含灰阶树叶/草顶染色、透明通道混合）',
       /function wvMakeTex/.test(ps) && /function wvTexTintable/.test(ps) && /function wvTintTex/.test(ps)
       && /WV_GTEXIMG=new Array\(65536\)/.test(ps) && /const pack=GIMG\[hitId\]/.test(ps)
       && /wvQueueTexture/.test(ps) && /const WV_GTEX=new Array\(65536\)/.test(ps));
     ok('世界浏览支持勾选 60 FPS 上限（默认勾选，自适应分辨率按 60 帧预算升降档）',
       /id="wv60"[^>]*onchange="wvSet60\(this\.checked\)"/.test(ps) && /let WV_CAP60=true/.test(ps)
-      && /if\(WV_CAP60\)\{/.test(ps) && /WV_DRAW_MS>16&&WV_QL>0/.test(ps) && /WV_DRAW_MS<9/.test(ps));
+      && /if\(WV_CAP60\)\{/.test(ps) && /WV_DRAW_MS>10\.5&&WV_QL>0/.test(ps) && /WV_DRAW_MS<7\.5/.test(ps));
     ok('GET /api/worldchunk 调色板附带真实方块贴图名（顶/侧/正/底）',
       !!wj && (wj.found === false || (Array.isArray(wj.pal)
         && wj.pal.some(p => Array.isArray(p) && p.length >= 9 && [5,6,7,8].every(i => typeof p[i] === 'string' && /^[a-z0-9_-]{1,90}$/i.test(p[i]))))),
@@ -4561,7 +4562,11 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         /PV_DRAW_SAMPLES/.test(page.text) && /function pvSchedule\(/.test(page.text) && /PV_POLL_MS=100/.test(page.text) &&
         /id="pv60"/.test(page.text) && /function pvSet60\(/.test(page.text) && /function pvLoop\(/.test(page.text) && /PV_CAP60/.test(page.text) &&
         /water_still\|_leaves/.test(page.text) && /decorated_pot/.test(src) &&
-        /ih>16&&ih%16===0/.test(page.text) && /\/api\/playerview\?name=/.test(page.text) && /pvOpen\('/.test(page.text);
+        /ih>16&&ih%16===0/.test(page.text) && /\/api\/playerview\?name=/.test(page.text) && /pvOpen\('/.test(page.text) &&
+        /class="vstage-vig"/.test(page.text) && /class="vcross"/.test(page.text) && /PV_IMG32/.test(page.text) &&
+        /function pvTexUV\(/.test(page.text) && /v\._solidCache/.test(page.text) && /sunX/.test(page.text) &&
+        /v\._shadeCache/.test(page.text) && /function pvApplyRes\(/.test(page.text) && /PV_RQ/.test(page.text) &&
+        /自适应/.test(page.text) && /t>=tCap/.test(page.text);
       ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/60fps 平滑跟随，浏览器本地渲染且不依赖客户端上传', pvOk,
         pvErr || JSON.stringify({ g: pvGrass, w: pvWater, gl: pvGlass, lf: pvLeaves, t: pvTorch, route: pvRoute.length }));
     } catch (e) { ok('玩家第一人称视角：实时姿态/贴图与透明方块/增量缓存/60fps 平滑跟随，浏览器本地渲染且不依赖客户端上传', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
