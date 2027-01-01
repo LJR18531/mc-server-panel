@@ -2,7 +2,7 @@
 
 当前版本：0.9beta
 
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Gitee Star](https://gitee.com/LJR666ILE/mc-server-panel/badge/star.svg?theme=dark)](https://gitee.com/LJR666ILE/mc-server-panel)
 [![Gitee Fork](https://gitee.com/LJR666ILE/mc-server-panel/badge/fork.svg?theme=dark)](https://gitee.com/LJR666ILE/mc-server-panel)
 
@@ -220,7 +220,7 @@ Spigot / Bukkit / **Mohist / Arclight / Magma / Plazma** / 原版 / **Canvas（�
 **改面板代码请连这条一起跑**，并在 `CHANGELOG.md` 顶部加一条、升 `VERSION`。
 
 ## 许可
-**MIT + No Capture License（MITNC-1.1）**，全文见 `LICENSE`。MITNC 的 NC 指 **No Capture**（不是非商用）：非排除对象可自由使用、修改、分发和商用；对在公开成果上训练模型后限制公开研究、或把前沿能力只对特定对象开放的主体，不授予任何权利（含文本与数据挖掘）。条款按行为判定，停止相关行为并连续满足 30 天公开整改后可恢复授权。
+**MIT + NO CLAUDE License（MITNC-1.0）**，全文见 `LICENSE`：仅排除 Anthropic, PBC 及其关联方，以及代表其行事的员工/代理和 Claude、Claude Code、ClaudeBot 等产品；其他人和实体（包括其它 AI 模型与服务）均可自由使用、修改、分发和商用。上述排除对象不获任何授权（含文本与数据挖掘）。
 
-MITNC 属于 **source-available（源代码可用）** 许可证，不是 OSI 开源许可证；第三方依赖与上游代码仍沿用各自原许可证。此前按 MITNC-1.0 发布的版本仍适用当时的授权，当前及后续版本采用 MITNC-1.1。
+MITNC 属于 **source-available（源代码可用）** 许可证，不是 OSI 开源许可证；第三方依赖与上游代码仍沿用各自原许可证。当前及后续版本采用 MITNC-1.0。
 
