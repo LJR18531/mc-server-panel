@@ -320,6 +320,17 @@ process.on('unhandledRejection', crash);
       && /WV_COCC=new Uint8Array\(\(WV_VX>>4\)\*\(WV_VZ>>4\)\*\(WV_VY>>4\)\)/.test(ps)
       && /const CS=16, CX=WV_VX>>4, CY=WV_VY>>4, CZ=WV_VZ>>4/.test(ps)
       && /if\(cellEmpty\)\{/.test(ps) && /WV_QL_HOLD/.test(ps) && /wvUpdateHUD\(false\)/.test(ps));
+    ok('世界浏览按面采样真实方块贴图（含灰阶树叶/草顶染色、透明通道混合）',
+      /function wvMakeTex/.test(ps) && /function wvTexTintable/.test(ps) && /function wvTintTex/.test(ps)
+      && /WV_GTEXIMG=new Array\(65536\)/.test(ps) && /const pack=GIMG\[hitId\]/.test(ps)
+      && /wvQueueTexture/.test(ps) && /const WV_GTEX=new Array\(65536\)/.test(ps));
+    ok('世界浏览支持勾选 60 FPS 上限（默认勾选，自适应分辨率按 60 帧预算升降档）',
+      /id="wv60"[^>]*onchange="wvSet60\(this\.checked\)"/.test(ps) && /let WV_CAP60=true/.test(ps)
+      && /if\(WV_CAP60\)\{/.test(ps) && /WV_DRAW_MS>16&&WV_QL>0/.test(ps) && /WV_DRAW_MS<9/.test(ps));
+    ok('GET /api/worldchunk 调色板附带真实方块贴图名（顶/侧/正/底）',
+      !!wj && (wj.found === false || (Array.isArray(wj.pal)
+        && wj.pal.some(p => Array.isArray(p) && p.length >= 9 && [5,6,7,8].every(i => typeof p[i] === 'string' && /^[a-z0-9_-]{1,90}$/i.test(p[i]))))),
+      wj && Array.isArray(wj.pal) ? (wj.pal.filter(p => Array.isArray(p) && p.length >= 9).length + ' 个带贴图的调色板项 / 共 ' + wj.pal.length) : '');
   } catch (e) {
     ok('世界实时浏览接口自检未抛错', false, String((e && e.message) || e));
   }

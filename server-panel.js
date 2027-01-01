@@ -7030,7 +7030,7 @@ function pvBlockLook(name) {
   const n = String(name || '').replace(/^minecraft:/, '');
   if (!n || /^(air|cave_air|void_air|structure_void|barrier|light|moving_piston)$/.test(n)) return null;
   // 第一视角光线步进按整格方块求交：火把、门、栅栏、花草等非整格装饰如果按整格画会变成一堵墙，直接当空气跳过。
-  if (/(torch|lantern|candle|button|lever|sign|banner|pressure_plate|tripwire|redstone_wire|repeater|comparator|rail|door|trapdoor|fence|gate|glass_pane|iron_bars|ladder|vine|sapling|fern|tall_grass|short_grass|dandelion|poppy|tulip|orchid|allium|cornflower|lily|flower_pot|seagrass|kelp|sugar_cane|sweet_berry|crop|wheat|carrots|potatoes|beetroots|stem|nether_wart|berry|bush|mushroom$|fungus|roots$|sprouts|lichen|carpet|chain$|bell$|skull|head$|bed$|brewing_stand|cauldron|composter|lectern|anvil|daylight_detector|hopper$|snow$)/.test(n)) return null;
+  if (/(torch|lantern|candle|button|lever|sign|banner|pressure_plate|tripwire|redstone_wire|repeater|comparator|rail|door|trapdoor|fence|gate|glass_pane|iron_bars|ladder|vine|sapling|fern|tall_grass|short_grass|dandelion|poppy|tulip|orchid|allium|cornflower|lily|flower_pot|seagrass|kelp|sugar_cane|sweet_berry|crop|wheat|carrots|potatoes|beetroots|stem|nether_wart|berry|bush|mushroom$|fungus|roots$|sprouts|lichen|carpet|chain$|bell$|skull|head$|bed$|brewing_stand|cauldron|composter|lectern|anvil|daylight_detector|hopper$|snow$|leaf_litter|pink_petals|wildflowers|cactus_flower|spore_blossom|sculk_vein|resin_clump)/.test(n)) return null;
   const EX = {
     grass_block: [116, 168, 78], dirt: [134, 96, 67], coarse_dirt: [128, 91, 63], rooted_dirt: [144, 104, 76],
     podzol: [116, 86, 54], mycelium: [125, 112, 126], farmland: [97, 66, 44], dirt_path: [150, 128, 90], path: [150, 128, 90],
@@ -7201,7 +7201,77 @@ function pvPattern(name) {
 // ---- 世界实时浏览：按区块流式下发紧凑方块段供浏览器本地渲染 ----
 const PV_CHUNK_ENC = new Map();
 const PV_CHUNK_ENC_MAX = 180;
+const PV_TEX_CACHE = new Map();
+let PV_TEX_DATA = null, PV_TEX_SIG = '';
+function pvBlockTexData() {
+  let sig = '';
+  try { const sm = fs.statSync(path.join(ASSET_DIR, 'meta.json')); sig = sm.size + ':' + sm.mtimeMs; } catch (e) { sig = '0'; }
+  try { const st = fs.statSync(path.join(ASSET_DIR, 'tex')); sig += '|' + st.mtimeMs + ':' + st.size; } catch (e) { sig += '|0'; }
+  if (PV_TEX_DATA && sig === PV_TEX_SIG) return PV_TEX_DATA;
+  const set = new Set();
+  try {
+    for (const f of fs.readdirSync(path.join(ASSET_DIR, 'tex'))) if (/\.png$/i.test(f)) set.add(f.slice(0, -4));
+  } catch (e) {}
+  let meta = { tex: {}, cube: {} };
+  try { meta = json(path.join(ASSET_DIR, 'meta.json'), { tex: {}, cube: {} }); } catch (e) {}
+  PV_TEX_DATA = { set, tex: meta.tex || {}, cube: meta.cube || {} };
+  PV_TEX_SIG = sig;
+  PV_TEX_CACHE.clear(); // 物品库重建后材质目录/索引变化，立刻按新库解析
+  PV_CHUNK_ENC.clear();
+  return PV_TEX_DATA;
+}
+function pvCleanTex(v) {
+  const s = String(v == null ? '' : v).replace(/\.png$/i, '');
+  return /^[a-z0-9_-]{1,90}$/i.test(s) ? s : '';
+}
+// 把存档里的方块 id 映射到 panel/item-assets/tex 下的 16x16 材质文件名（顶/侧/正面/底）。
+// 客户端拿到后按面采样真实贴图，映射不到的方块继续用原来的纯色+程序纹理兜底。
+function pvBlockTextures(rawName) {
+  const key = String(rawName || '').trim();
+  if (!key) return null;
+  if (PV_TEX_CACHE.has(key)) return PV_TEX_CACHE.get(key);
+  const d = pvBlockTexData();
+  const full = key.includes(':') ? key : 'minecraft:' + key;
+  const ci = full.indexOf(':');
+  const ns = ci > 0 ? full.slice(0, ci) : 'minecraft';
+  const id = ci > 0 ? full.slice(ci + 1) : full;
+  const has = n => { const c = pvCleanTex(n); return c && d.set.has(c) ? c : ''; };
+  const direct = has(ns + '-block_' + id.replace(/\//g, '_'));
+  const primary = direct || has(d.tex[full]);
+  const cubeRaw = Array.isArray(d.cube[full]) ? d.cube[full] : null;
+  let top = '', side = '', front = '', bottom = '';
+  if (cubeRaw && cubeRaw.length) {
+    top = has(cubeRaw[0]);
+    side = has(cubeRaw[1] || cubeRaw[0]);
+    if (cubeRaw.length > 2) front = has(cubeRaw[2]);
+  }
+  const base0 = primary || top || side;
+  if (base0) {
+    const root = base0.replace(/_(top|side|front|bottom)$/i, '');
+    if (!top) top = has(root + '_top') || base0;
+    if (!side) side = has(root + '_side') || base0;
+    if (!front) front = has(root + '_front');
+    if (!bottom) {
+      if (/^(grass_block|podzol|mycelium|farmland|dirt_path)$/.test(id)) bottom = has('minecraft-block_dirt');
+      if (!bottom) bottom = has(root + '_bottom');
+    }
+  }
+  top = top || side || base0;
+  side = side || top || base0;
+  if (!top && !side) {
+    if (PV_TEX_CACHE.size > 4096) PV_TEX_CACHE.clear();
+    PV_TEX_CACHE.set(key, null);
+    return null;
+  }
+  front = front || side;
+  bottom = bottom || side;
+  const out = { top, side, front, bottom };
+  if (PV_TEX_CACHE.size > 4096) PV_TEX_CACHE.clear();
+  PV_TEX_CACHE.set(key, out);
+  return out;
+}
 function pvEncodeChunk(dim, world, cx, cz) {
+  pvBlockTexData(); // 每次按材质库时间戳检查一次，重建物品库后自动失效区块缓存
   const ch = pvChunk(world, cx, cz);
   if (!ch) return { found: false, dim, cx, cz };
   if (PV_CHUNK_ENC.has(ch.key)) {
@@ -7217,11 +7287,13 @@ function pvEncodeChunk(dim, world, cx, cz) {
     if (!look) { nameCache.set(key, 0); return 0; }
     const rgb = look.c.map(v => Math.max(0, Math.min(255, Math.round(v))));
     const t = pvPattern(key);
-    const pk = rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + (look.f || 0) + ',' + t;
+    const tx = pvBlockTextures(key);
+    const pk = rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + (look.f || 0) + ',' + t + (tx ? '|' + tx.top + ',' + tx.side + ',' + tx.front + ',' + tx.bottom : '');
     let id = palKey.get(pk);
     if (!id) {
       id = pal.length;
-      pal.push([rgb[0], rgb[1], rgb[2], look.f || 0, t]);
+      pal.push(tx ? [rgb[0], rgb[1], rgb[2], look.f || 0, t, tx.top, tx.side, tx.front, tx.bottom]
+        : [rgb[0], rgb[1], rgb[2], look.f || 0, t]);
       palKey.set(pk, id);
     }
     nameCache.set(key, id);
@@ -12454,7 +12526,9 @@ WantedBy=multi-user.target
         'Content-Disposition': 'attachment; filename="' + f.replace(/"/g, '') + '"',
         'Cache-Control': 'no-store'
       }, SEC_HEADERS));
-      const rs = fs.createReadStream(abs);
+      if (st.size === 0) { res.end(); return; }
+      // 活跃日志还在追加：只发 stat 时声明的那段字节，避免多出的内容越过 Content-Length 把连接写错位
+      const rs = fs.createReadStream(abs, { start: 0, end: st.size - 1 });
       // 流读错（文件被删/被锁）不处理的话会抛到全局兜底，响应永远悬着
       rs.on('error', () => { try { res.destroy(); } catch (e) {} });
       rs.pipe(res);

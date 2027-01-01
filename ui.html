@@ -1002,6 +1002,7 @@ body.lowfx #pvbox{background-color:var(--surface)}
   padding:16px;color:var(--txt);background:color-mix(in srgb,var(--surface) 88%,transparent);font-size:var(--fs-2);line-height:1.5}
 #wvbar{display:flex;align-items:center;gap:8px;padding:10px 12px 4px;flex-wrap:wrap}
 #wvbar input[type=number]{width:78px}
+#wvbar label.wvchk{display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-1);color:var(--dim);white-space:nowrap;cursor:pointer;user-select:none}
 #wvmeta{margin-left:auto}
 #wvnote{margin:0 12px 12px}
 #wvtouch{display:none;gap:6px;padding:0 12px 8px;flex-wrap:wrap}
@@ -1984,6 +1985,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
       <select id="wvspeed" onchange="wvSpeedChange()" title="移动速度">
         <option value="4">步行 4</option><option value="12" selected>飞行 12</option>
         <option value="32">快速 32</option><option value="96">极速 96</option></select>
+      <label class="wvchk" title="勾选后最高 60 帧；取消后跟随显示器刷新率"><input type="checkbox" id="wv60" onchange="wvSet60(this.checked)" checked> 限制 60 FPS</label>
       <span class="hint" id="wvmeta" style="margin-left:auto"></span>
     </div>
     <div id="wvtouch" aria-label="触控移动按键">
@@ -1994,7 +1996,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
       <button class="b sm" onpointerdown="wvHold('Space',true)" onpointerup="wvHold('Space',false)" onpointerleave="wvHold('Space',false)" onpointercancel="wvHold('Space',false)">升</button>
       <button class="b sm" onpointerdown="wvHold('ShiftLeft',true)" onpointerup="wvHold('ShiftLeft',false)" onpointerleave="wvHold('ShiftLeft',false)" onpointercancel="wvHold('ShiftLeft',false)">降</button>
     </div>
-    <p class="hint" id="wvnote">用已保存的区块在浏览器里实时渲染：W/A/S/D 移动，空格上升、Shift 下降，方向键或拖动画面转视角，滚轮调速；可以切换维度、填坐标跳到任意位置，周围区块随移动流式加载。</p>
+    <p class="hint" id="wvnote">用已保存的区块在浏览器里实时渲染：W/A/S/D 移动，空格上升、Shift 下降，方向键或拖动画面转视角，滚轮调速；可以切换维度、填坐标跳到任意位置，周围区块随移动流式加载。方块使用面板的本地材质贴图渲染，支持勾选限制最高 60 FPS。</p>
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite" aria-label="操作反馈"></div>
@@ -3137,6 +3139,8 @@ const WV_R=3, WV_VIEW=36, WV_KOFF=2097152, WV_KMUL=4194304;
 const WV_RES=[[240,135],[320,180],[400,225],[480,270],[640,360]];
 const WV_VX=112, WV_VZ=112, WV_VY=384, WV_VBY=-64, WV_VS=WV_VX*WV_VZ;
 const WV_GPAL=new Map(), WV_GR=new Uint8Array(65536), WV_GG=new Uint8Array(65536), WV_GB=new Uint8Array(65536), WV_GF=new Uint8Array(65536), WV_GPAT=new Uint8Array(65536);
+const WV_GTEX=new Array(65536), WV_GTEXIMG=new Array(65536), WV_TEXRAW=new Map(), WV_TEXLOAD=new Map(), WV_TEXTCACHE=new Map(), WV_GTEXQ=new Set();
+let WV_CAP60=true, WV_TEXCV=null, WV_LAST_DRAW=0;
 let WV_GN=1, WV_VOL=null, WV_COCC=null, WV_VCX=0, WV_VCZ=0, WV_VOX=0, WV_VOZ=0, WV_IMG=null, WV_IMGW=0, WV_IMGH=0, WV_RAYS=null;
 const WV_CODES=new Set(['KeyW','KeyS','KeyA','KeyD','Space','ShiftLeft','ShiftRight','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 let WV_OPEN=false, WV_GEN=0, WV_META=null, WV_DIM='minecraft:overworld', WV_POS=[0,90,0], WV_YAW=0, WV_PITCH=0;
@@ -3146,16 +3150,104 @@ let WV_HUD_AT=0, WV_STREAM_AT=0, WV_SCAN_AT=0, WV_PUMP=0, WV_ERR_AT=0, WV_RETURN
 function wvPerf(){return (window.performance&&window.performance.now)?window.performance.now():Date.now();}
 function wvNormDim(s){s=String(s||'minecraft:overworld').trim().replace(/^"|"$/g,'');return s.includes(':')?s:'minecraft:'+s;}
 function wvChunkKey(cx,cz){return (cx+WV_KOFF)*WV_KMUL+(cz+WV_KOFF);}
+function wvTexClean(v){
+  const s=String(v==null?'':v).replace(/\.png$/i,'');
+  return /^[a-z0-9_-]{1,90}$/i.test(s)?s:'';
+}
 function wvGid(col){
   if(!col)return 0;
   const r=col[0]|0,g=col[1]|0,b=col[2]|0,fl=(col[3]|0)&3,pt=(col[4]|0)&3;
-  const key=((((r<<8)|g)<<8|b)<<4)|(fl<<2)|pt;
+  let top=wvTexClean(col[5]),side=wvTexClean(col[6]);
+  if(!top&&!side){top='';side='';}else{if(!top)top=side;if(!side)side=top;}
+  let front=wvTexClean(col[7])||side,bottom=wvTexClean(col[8])||side;
+  const numKey=((((r<<8)|g)<<8|b)<<4)|(fl<<2)|pt;
+  const key=(top||side)?('t:'+numKey+'|'+top+'|'+side+'|'+front+'|'+bottom):numKey;
   let id=WV_GPAL.get(key);
   if(id)return id;
   if(WV_GN>=65535)return 1;
   id=WV_GN++; WV_GPAL.set(key,id);
   WV_GR[id]=r; WV_GG[id]=g; WV_GB[id]=b; WV_GF[id]=fl; WV_GPAT[id]=pt;
+  if(top||side){WV_GTEX[id]={top,side,front,bottom};wvQueueTexture(id);}
   return id;
+}
+function wvMakeTex(img){
+  try{
+    if(!WV_TEXCV){WV_TEXCV=document.createElement('canvas');WV_TEXCV.width=16;WV_TEXCV.height=16;}
+    const cx=WV_TEXCV.getContext('2d',{willReadFrequently:true}); if(!cx)return null;
+    cx.imageSmoothingEnabled=false; cx.clearRect(0,0,16,16);
+    cx.drawImage(img,0,0,16,16);
+    const d0=cx.getImageData(0,0,16,16).data;
+    const lv=[{d:d0,w:16,h:16}];
+    let pd=d0,pw=16;
+    for(let k=0;k<2;k++){
+      const nw=pw>>1,nd=new Uint8ClampedArray(nw*nw*4);
+      for(let y=0;y<nw;y++)for(let x=0;x<nw;x++){
+        const a=((y*2)*pw+(x*2))*4,b=a+4,c=a+pw*4,d=c+4,q=(y*nw+x)*4;
+        nd[q]=(pd[a]+pd[b]+pd[c]+pd[d]+2)>>2;
+        nd[q+1]=(pd[a+1]+pd[b+1]+pd[c+1]+pd[d+1]+2)>>2;
+        nd[q+2]=(pd[a+2]+pd[b+2]+pd[c+2]+pd[d+2]+2)>>2;
+        nd[q+3]=(pd[a+3]+pd[b+3]+pd[c+3]+pd[d+3]+2)>>2;
+      }
+      lv.push({d:nd,w:nw,h:nw}); pd=nd; pw=nw;
+    }
+    let gray=true,lum=0,oc=0;
+    for(let i=0;i<d0.length;i+=4){
+      if(d0[i+3]<128)continue;
+      const r=d0[i],g=d0[i+1],b=d0[i+2];
+      if(Math.max(r,g,b)-Math.min(r,g,b)>14)gray=false;
+      lum+=(r*0.299+g*0.587+b*0.114); oc++;
+    }
+    lum=oc?lum/oc:128;
+    return {lv,gray,lum};
+  }catch(e){return null;}
+}
+function wvTexTintable(name){
+  return /(?:grass_block_top|_leaves)$/.test(String(name||''));
+}
+function wvTintTex(obj,name,cr,cg,cb){
+  if(!obj||!obj.gray||!wvTexTintable(name))return obj;
+  const lum=obj.lum||128;
+  const kr=cr/lum,kg=cg/lum,kb=cb/lum;
+  const key=name+'|'+cr+','+cg+','+cb;
+  let hit=WV_TEXTCACHE.get(key);
+  if(hit)return hit;
+  hit={lv:obj.lv.map(L=>{
+    const d=new Uint8ClampedArray(L.d.length);
+    for(let i=0;i<d.length;i+=4){
+      d[i]=L.d[i]*kr;d[i+1]=L.d[i+1]*kg;d[i+2]=L.d[i+2]*kb;d[i+3]=L.d[i+3];
+    }
+    return {d,w:L.w,h:L.h};
+  })};
+  if(WV_TEXTCACHE.size>1024)WV_TEXTCACHE.clear();
+  WV_TEXTCACHE.set(key,hit);
+  return hit;
+}
+function wvLoadTexRaw(name){
+  if(WV_TEXRAW.has(name))return Promise.resolve(WV_TEXRAW.get(name));
+  let p=WV_TEXLOAD.get(name);
+  if(p)return p;
+  p=loadImg(withBase('/tex/'+name+'.png')).then(img=>{
+    const t=img?wvMakeTex(img):null;
+    WV_TEXRAW.set(name,t); WV_TEXLOAD.delete(name); return t;
+  }).catch(()=>{WV_TEXRAW.set(name,null);WV_TEXLOAD.delete(name);return null;});
+  WV_TEXLOAD.set(name,p); return p;
+}
+function wvQueueTexture(id){
+  if(WV_GTEXIMG[id]!==undefined||WV_GTEXQ.has(id))return;
+  const t=WV_GTEX[id]; if(!t)return;
+  if(typeof document==='undefined')return;
+  WV_GTEXQ.add(id);
+  const names=[];
+  for(const n of [t.top,t.side,t.front,t.bottom])if(n&&names.indexOf(n)<0)names.push(n);
+  Promise.all(names.map(wvLoadTexRaw)).then(arr=>{
+    WV_GTEXQ.delete(id);
+    const map={}; for(let i=0;i<names.length;i++)map[names[i]]=arr[i];
+    const cr=WV_GR[id]||128,cg=WV_GG[id]||128,cb=WV_GB[id]||128;
+    const pick=(n,fb)=>{const nm=n||fb;return nm?wvTintTex(map[nm],nm,cr,cg,cb):null;};
+    const pack={top:pick(t.top,t.side),side:pick(t.side,t.top),front:pick(t.front,t.side),bottom:pick(t.bottom,t.side)};
+    WV_GTEXIMG[id]=(pack.side||pack.top)?pack:null;
+    if(WV_OPEN)WV_DIRTY=true;
+  }).catch(()=>{WV_GTEXQ.delete(id);WV_GTEXIMG[id]=null;});
 }
 function wvDecodeChunk(r,cx,cz){
   if(!r||r.found===false)return {found:false,cx,cz};
@@ -3255,6 +3347,11 @@ function wvSpeedChange(){
   if(Number.isFinite(v)&&v>0)WV_SPEED=v;
   wvUpdateHUD(true);
 }
+function wvSet60(on){
+  WV_CAP60=!!on; WV_LAST_DRAW=0; WV_DIRTY=true;
+  try{localStorage.setItem('mcpanel_wv60',WV_CAP60?'1':'0');}catch(e){}
+  wvUpdateHUD(true);
+}
 function wvDirName(yaw){
   const n=((yaw%360)+360)%360;
   const names=['南','西南','西','西北','北','东北','东','东南'];
@@ -3277,7 +3374,7 @@ function wvUpdateHUD(force){
     needed++;
     if(WV_CH.has(wvChunkKey(cx0+dx,cz0+dz)))loaded++;
   }
-  const meta=wvDirName(WV_YAW)+' · 区块 '+loaded+'/'+needed+(WV_PEND.size?'（读取中）':'')+' · '+WV_SPEED+' 格/秒'+(WV_DRAW_MS?' · '+Math.round(WV_DRAW_MS)+'ms':'');
+  const meta=wvDirName(WV_YAW)+' · 区块 '+loaded+'/'+needed+(WV_PEND.size?'（读取中）':'')+' · '+WV_SPEED+' 格/秒'+(WV_DRAW_MS?' · '+Math.round(WV_DRAW_MS)+'ms':'')+(WV_CAP60?' · 上限60fps':'');
   const mt=$('wvmeta'); if(mt&&mt.textContent!==meta)mt.textContent=meta;
 }
 function wvJumpInputs(){
@@ -3487,7 +3584,7 @@ function wvRender(){
   const VX=WV_VX,VS=WV_VS,viewDist=WV_VIEW,invView=1/viewDist;
   const CS=16, CX=WV_VX>>4, CY=WV_VY>>4, CZ=WV_VZ>>4;
   const dxs=R.dx,dys=R.dy,dzs=R.dz,suns=R.sun,rowR=R.rowR,rowG=R.rowG,rowB=R.rowB;
-  const GR=WV_GR,GG=WV_GG,GB=WV_GB,GF=WV_GF,GP=WV_GPAT;
+  const GR=WV_GR,GG=WV_GG,GB=WV_GB,GF=WV_GF,GP=WV_GPAT,GIMG=WV_GTEXIMG;
   const baseIdx=ay*VS+az*VX+ax;
   let p=0;
   for(let j=0;j<H;j++){
@@ -3560,34 +3657,70 @@ function wvRender(){
       if(hitId){
         const fl=GF[hitId],pt=GP[hitId];
         let sh=hitAxis===1?(hitDir<0?0.99:0.62):(hitAxis===0?0.82:0.9);
-        if(pt||fl===2){
+        let texHit=false;
+        const pack=GIMG[hitId];
+        if(pack){
           const hx=lx+dx*hitT,hy=ly+dy*hitT,hz=lz+dz*hitT;
-          let pu,pv;
-          if(hitAxis===0){pu=hz-Math.floor(hz);pv=hy-Math.floor(hy);}
-          else if(hitAxis===1){pu=hx-Math.floor(hx);pv=hz-Math.floor(hz);}
-          else {pu=hx-Math.floor(hx);pv=hy-Math.floor(hy);}
-          if(pu>0.999)pu=0.999; if(pv>0.999)pv=0.999;
-          if(pt===1){
-            const tv=hitAxis===1?pu:pv,row=Math.floor(tv*8);
-            sh*=((row&3)===3)?0.85:(0.98+((row&1)?0.025:0));
-          }else if(pt===2){
-            const row=Math.floor(pv*8),uu=pu*4+((row&1)?0.5:0);
-            sh*=((row&3)===3||(uu-Math.floor(uu))<0.07)?0.85:0.99;
-          }else if(pt===3){
-            const hn=((hitBx*73856093)^(hitBy*19349663)^(hitBz*83492791))>>>0;
-            const pix=Math.floor(pu*8)*13+Math.floor(pv*8)*7;
-            sh*=0.88+(((hn^(pix*2654435761))>>>0)%97)/97*0.18;
-          }else if(fl===2){
-            sh*=0.94+(((Math.floor(pu*6)+Math.floor(pv*6))&1)?0.08:0);
+          let txo,pv=0;
+          if(hitAxis===1){
+            txo=hitDir<0?(pack.top||pack.side):(pack.bottom||pack.side);
+            pv=hz-Math.floor(hz);
+          }else{
+            txo=(hitAxis===2&&hitDir>0&&pack.front)?pack.front:pack.side;
+            pv=1-(hy-Math.floor(hy));
           }
-        }else{
-          const hn=((hitBx*73856093)^(hitBy*19349663)^(hitBz*83492791))>>>0;
-          sh*=0.94+(hn%97)/97*0.08;
+          if(txo&&txo.lv){
+            let pu;
+            if(hitAxis===0)pu=hz-Math.floor(hz);
+            else pu=hx-Math.floor(hx);
+            if(pu<0)pu=0;else if(pu>0.9999)pu=0.9999;
+            if(pv<0)pv=0;else if(pv>0.9999)pv=0.9999;
+            const lvl=hitT>30?2:(hitT>15?1:0);
+            const L=txo.lv[lvl]||txo.lv[0];
+            let xi=(pu*L.w)|0,yi=(pv*L.h)|0;
+            if(xi>=L.w)xi=L.w-1; if(yi>=L.h)yi=L.h-1;
+            const o=(yi*L.w+xi)*4,td=L.d;
+            const tr=td[o],tg=td[o+1],tb=td[o+2],ta=td[o+3];
+            if(fl===3)sh=Math.max(sh,1.02);
+            const ft=hitT*invView,fog=Math.min(0.7,ft*ft*0.65);
+            if(ta<255){
+              const af=ta/255;
+              r=tr*sh*af+skyR*(1-af); g=tg*sh*af+skyG*(1-af); b=tb*sh*af+skyB*(1-af);
+            }else{r=tr*sh;g=tg*sh;b=tb*sh;}
+            r=r*(1-fog)+skyR*fog;g=g*(1-fog)+skyG*fog;b=b*(1-fog)+skyB*fog;
+            texHit=true;
+          }
         }
-        if(fl===3)sh=Math.max(sh,1.02);
-        const ft=hitT*invView,fog=Math.min(0.7,ft*ft*0.65);
-        r=GR[hitId]*sh;g=GG[hitId]*sh;b=GB[hitId]*sh;
-        r=r*(1-fog)+skyR*fog;g=g*(1-fog)+skyG*fog;b=b*(1-fog)+skyB*fog;
+        if(!texHit){
+          if(pt||fl===2){
+            const hx=lx+dx*hitT,hy=ly+dy*hitT,hz=lz+dz*hitT;
+            let pu,pv;
+            if(hitAxis===0){pu=hz-Math.floor(hz);pv=hy-Math.floor(hy);}
+            else if(hitAxis===1){pu=hx-Math.floor(hx);pv=hz-Math.floor(hz);}
+            else {pu=hx-Math.floor(hx);pv=hy-Math.floor(hy);}
+            if(pu>0.999)pu=0.999; if(pv>0.999)pv=0.999;
+            if(pt===1){
+              const tv=hitAxis===1?pu:pv,row=Math.floor(tv*8);
+              sh*=((row&3)===3)?0.85:(0.98+((row&1)?0.025:0));
+            }else if(pt===2){
+              const row=Math.floor(pv*8),uu=pu*4+((row&1)?0.5:0);
+              sh*=((row&3)===3||(uu-Math.floor(uu))<0.07)?0.85:0.99;
+            }else if(pt===3){
+              const hn=((hitBx*73856093)^(hitBy*19349663)^(hitBz*83492791))>>>0;
+              const pix=Math.floor(pu*8)*13+Math.floor(pv*8)*7;
+              sh*=0.88+(((hn^(pix*2654435761))>>>0)%97)/97*0.18;
+            }else if(fl===2){
+              sh*=0.94+(((Math.floor(pu*6)+Math.floor(pv*6))&1)?0.08:0);
+            }
+          }else{
+            const hn=((hitBx*73856093)^(hitBy*19349663)^(hitBz*83492791))>>>0;
+            sh*=0.94+(hn%97)/97*0.08;
+          }
+          if(fl===3)sh=Math.max(sh,1.02);
+          const ft=hitT*invView,fog=Math.min(0.7,ft*ft*0.65);
+          r=GR[hitId]*sh;g=GG[hitId]*sh;b=GB[hitId]*sh;
+          r=r*(1-fog)+skyR*fog;g=g*(1-fog)+skyG*fog;b=b*(1-fog)+skyB*fog;
+        }
       }
       const k=p*4;
       px[k]=r<0?0:(r>255?255:r);
@@ -3606,6 +3739,11 @@ function wvRender(){
 function wvLoop(ts){
   if(!WV_OPEN)return;
   const now=(typeof ts==='number'&&ts>0)?ts:wvPerf();
+  if(WV_CAP60){
+    const iv=1000/60;
+    if(!WV_LAST_DRAW)WV_LAST_DRAW=now;
+    if(now-WV_LAST_DRAW<iv-2.5){WV_RAF=requestAnimationFrame(wvLoop);return;}
+  }
   let dt=0.016;
   if(WV_LAST){
     const gap=now-WV_LAST;
@@ -3621,12 +3759,22 @@ function wvLoop(ts){
     const ms=wvPerf()-t0;
     WV_DRAW_MS=WV_DRAW_MS?WV_DRAW_MS*0.85+ms*0.15:ms;
     WV_DIRTY=false; WV_FRAMES++;
+    if(WV_CAP60){
+      const iv=1000/60;
+      WV_LAST_DRAW+=iv;
+      if(now-WV_LAST_DRAW>iv)WV_LAST_DRAW=now;
+    }else WV_LAST_DRAW=now;
     if(WV_QL_HOLD>0)WV_QL_HOLD--;
     if(WV_FRAMES>=45&&WV_QL_HOLD<=0){
       WV_FRAMES=0;
-      const cost=Math.max(WV_DRAW_MS,WV_GAP_MS||0);
-      if(cost>40&&WV_QL>0){WV_QL--;wvApplyRes();WV_QL_HOLD=90;}
-      else if(WV_DRAW_MS&&WV_DRAW_MS<18&&(WV_GAP_MS||0)<32&&WV_QL<WV_RES.length-1){WV_QL++;wvApplyRes();WV_QL_HOLD=90;}
+      if(WV_CAP60){
+        if(WV_DRAW_MS>16&&WV_QL>0){WV_QL--;wvApplyRes();WV_QL_HOLD=90;}
+        else if(WV_DRAW_MS>0&&WV_DRAW_MS<9&&(WV_GAP_MS||0)<24&&WV_QL<WV_RES.length-1){WV_QL++;wvApplyRes();WV_QL_HOLD=90;}
+      }else{
+        const cost=Math.max(WV_DRAW_MS,WV_GAP_MS||0);
+        if(cost>40&&WV_QL>0){WV_QL--;wvApplyRes();WV_QL_HOLD=90;}
+        else if(WV_DRAW_MS&&WV_DRAW_MS<18&&(WV_GAP_MS||0)<32&&WV_QL<WV_RES.length-1){WV_QL++;wvApplyRes();WV_QL_HOLD=90;}
+      }
     }
   }
   wvUpdateHUD(false);
@@ -3687,7 +3835,7 @@ function wvClose(){
   const m=$('wv'); if(m)m.classList.remove('on');
   if(WV_RAF){cancelAnimationFrame(WV_RAF);WV_RAF=0;}
   if(WV_PUMP){clearTimeout(WV_PUMP);WV_PUMP=0;}
-  WV_KEYS=Object.create(null); WV_DRAG=null;
+  WV_KEYS=Object.create(null); WV_DRAG=null; WV_LAST_DRAW=0;
   const cv=$('wvc'); if(cv)cv.classList.remove('grab');
   WV_CH=new Map(); WV_PEND=new Set(); WV_FAIL=new Map();
   WV_VOL=null; WV_COCC=null; WV_IMG=null; WV_IMGW=0; WV_IMGH=0; WV_RAYS=null;
@@ -3699,11 +3847,13 @@ async function wvOpenPose(pose){
   if(WV_PUMP){clearTimeout(WV_PUMP);WV_PUMP=0;}
   WV_OPEN=true; const my=++WV_GEN;
   WV_RETURN=document.activeElement||null;
+  try{const v=localStorage.getItem('mcpanel_wv60');if(v==='0')WV_CAP60=false;else if(v==='1')WV_CAP60=true;}catch(e){}
+  const cb60=$('wv60'); if(cb60)cb60.checked=WV_CAP60;
   WV_META=null; WV_CH=new Map(); WV_PEND=new Set(); WV_FAIL=new Map();
   WV_VOL=null; WV_COCC=null; WV_IMG=null; WV_IMGW=0; WV_IMGH=0; WV_RAYS=null;
   WV_KEYS=Object.create(null); WV_DRAG=null;
   WV_POS=[0.5,90,0.5]; WV_YAW=0; WV_PITCH=0;
-  WV_QL=1; WV_DRAW_MS=0; WV_GAP_MS=0; WV_FRAMES=0; WV_QL_HOLD=0; WV_LAST=0; WV_DIRTY=true;
+  WV_QL=1; WV_DRAW_MS=0; WV_GAP_MS=0; WV_FRAMES=0; WV_QL_HOLD=0; WV_LAST=0; WV_LAST_DRAW=0; WV_DIRTY=true;
   WV_HUD_AT=0; WV_STREAM_AT=0; WV_SCAN_AT=0; WV_ERR_AT=0;
   const ld=$('wvload'); if(ld){ld.style.display='flex';ld.textContent='正在读取世界信息…';}
   if($('wvpos'))$('wvpos').textContent='';
