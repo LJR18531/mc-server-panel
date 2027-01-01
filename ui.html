@@ -2406,7 +2406,7 @@ async function refreshAlertsLive() {
   } catch (e) {}
 }
 every(15000, refreshAlertsLive);
-const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadRetention();loadBack();loadDisk();restoreDoc();loadDrill();},jobs:()=>{loadJobsUI();loadRetention();},gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
+const LOADERS={over:()=>{loadRecent();loadTimeline();loadRetention();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadRetention();loadBack();loadDisk();restoreDoc();loadDrill();},jobs:()=>{loadJobsUI();loadRetention();},gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
  // 模组页先出安装卡和已装列表；指纹要逐个读 60 个 jar，健康扫描要重扫日志，都推迟到首屏画完之后。
  // 这是 3.40 的性能优化：打开模组页先看得到东西，再让重活在后排跑。
 LOADERS.mod=()=>{loadMods();loadMarketStatus();loadParity();loadDp();loadAssets();
@@ -2930,7 +2930,10 @@ async function cleanLogs(){
  if(!p.willRemove)return toast('没有需要删的：旧日志共 '+(p.total!=null?p.total:(p.files||[]).length)+' 个，没超过保留数'+(p.keep?'（保留 '+p.keep+' 个）':''));
  if(!confirm('清理旧日志？\n\n要删掉 '+p.willRemove+' 个（约 '+Math.round((p.bytes||0)/1024)+' KB），只留最近 '+(p.keep||5)+' 个滚动过的旧文件，\n正在写的 latest.log / debug.log 永远不动。\n\n要删的文件：\n'+(p.files||[]).map(f=>'  · '+f).join('\n')+'\n\n已经删掉的找不回来。确认执行？'))return;
  try{const r=await post('/api/cleanup',{confirm:true});
-  if(!r.removed)return toast('一个都没删掉'+(r.failed?'：'+r.failed:'（可能已经被删过了，刷新看看）'),'err');
+  if(!r.removed){
+   if(r.failed)return toast('一个都没删掉：'+r.failed,'err');
+   return toast(r.note||'没有需要清理的旧日志（可能已经被删过了，刷新看看）','ok');
+  }
   toast('删掉了 '+r.removed+' 个旧日志文件'+(r.failed?'，但有删不掉的：'+r.failed:''),r.failed?'err':'ok');loadLog();}catch(e){toast(e.message,'err');}}
 
 // ---------- 在线玩家 ----------
@@ -5100,6 +5103,8 @@ function applyRetention(r){
  const opt=document.querySelector('#jact option[value="cleanlogs"]');
  if(opt)opt.textContent='清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）';
  if(typeof paintJobPresets==='function')paintJobPresets();
+ // 引导卡里也写着当前备份保留份数，策略改了以后要把已经渲染出来的文案一起刷新。
+ if(typeof renderGuide==='function')try{renderGuide();}catch(e){}
 }
 async function loadRetention(){
  try{const r=await api('/api/retention');applyRetention(r);
@@ -5107,6 +5112,7 @@ async function loadRetention(){
  catch(e){if($('retnote'))$('retnote').textContent='读不到保留策略：'+e.message;}
 }
 async function saveRetention(){
+ if(!RETENTION)return toast('还没读到当前保留策略，先点「刷新」重试','err');
  const bv=String(($('bkkeep')||{}).value||'').trim(), lv=String(($('lgkeep')||{}).value||'').trim();
  if(bv!==''&&(!/^\d+$/.test(bv)||+bv<1||+bv>50))return toast('未锁定的 tar.gz 保留份数要在 1 到 50 之间','err');
  if(lv!==''&&(!/^\d+$/.test(lv)||+lv<1||+lv>100))return toast('旧日志保留份数要在 1 到 100 之间','err');
@@ -5129,7 +5135,7 @@ async function loadBack(){try{const r=await api('/api/backups');BACK_R=r;BACK_ZI
  const sel=$('vfSel');
  if(sel)sel.innerHTML='<option value="">选一份 tar.gz…</option>'+r.zips.map(z=>`<option value="${esc(z.file)}">${z.locked?'[锁定] ':''}${esc(z.file)}（${(z.size/1048576).toFixed(0)} MB，${ago(z.mtime)}）</option>`).join('');
  renderBack();
- }catch(e){$('bks').textContent=e.message;}}
+ }catch(e){$('bks').textContent=e.message;const _tb=$('bktbl');if(_tb)_tb.innerHTML='';if($('bksmeta'))$('bksmeta').textContent='';}}
 function backFiltered(){
  const q=String(($('bkq')||{}).value||'').trim().toLowerCase();
  const lockOnly=!!(($('bklockonly')||{}).checked);
@@ -5179,7 +5185,8 @@ function renderBack(){
 }
 async function delBackup(file){
  if(!confirm('永久删除备份 '+file+' ？\n\n只删这个 tar.gz 和它的备注/清单，删了找不回来；当前世界不受影响。\n如果这是锁定的备份，请先解锁再删。'))return;
- try{const r=await post('/api/backups/delete',{file,confirm:true});toast(r.note||'已删除备份','ok');await loadBack();}catch(e){toast(e.message,'err');}
+ try{const r=await post('/api/backups/delete',{file,confirm:true});toast(r.note||'已删除备份','ok');await loadBack();}
+ catch(e){toast(e.message,'err');await loadBack();}
 }
 async function setBackLock(file, locked){
   if(!locked && !confirm('确定取消锁定 '+file+' 吗？\n取消后它会重新参加自动清理，超过保留份数时可能被删掉。')) return;
@@ -9102,7 +9109,7 @@ function renderGuide(){
     st(!!(GEX.bk&&((GEX.bk.snapshots||[]).length||(GEX.bk.zips||[]).length)),'至少有一份能退回的存档',
       GEX.bk?(((GEX.bk.snapshots||[]).length?(GEX.bk.snapshots||[]).length+' 份 FastBack 快照':'还没有 FastBack 快照')
         +' · '+((GEX.bk.zips||[]).length?(GEX.bk.zips||[]).length+' 个 tar.gz 整包':'还没有 tar.gz 整包')
-        +'（整包只留最新 6 份）'):(GEX.err?'<b style="color:var(--warn)">这一屏没读到备份情况</b>（去「备份」页点一次刷新）':'正在查备份情况…'),
+        +'（未锁定的整包留最新 '+BACK_KEEP_UI+' 份，可在「备份」页改）'):(GEX.err?'<b style="color:var(--warn)">这一屏没读到备份情况</b>（去「备份」页点一次刷新）':'正在查备份情况…'),
       '「备份」页点一次 zip 整包（约 10-40 秒）；要长期省心就去「定时任务」设一个每天备份。面板不替你重启服务端，备份只读盘。'),
     st('info','谁能进这台服务器（离线服这条最容易被忽略）',
       guardHint+'　面板这边：监听 <code>'+esc(String(w.host||'127.0.0.1'))+':'+esc(String(w.port||'8899'))+'</code>'

@@ -2160,7 +2160,7 @@ process.on('unhandledRejection', crash);
           ' called: PROBE.n, meta:(els.gmeta||{}).innerHTML||"", body:(els.guide||{}).innerHTML||"",' +
           ' stored:(JSON.parse(localStorage.getItem(RES_K)||"{}")||{}).guidecard };})()',
           { GKEY: 'mc_guide_off', localStorage: { getItem: k => (store.d[k] === undefined ? null : store.d[k]), setItem: (k, v) => { store.d[k] = v; } },
-            LASTS: {}, WHO: {}, LASTA: {}, GEX: { bk: null, asked: false, err: false }, PROBE, LASTA_ERR: false, els,
+            LASTS: {}, WHO: {}, LASTA: {}, GEX: { bk: null, asked: false, err: false }, PROBE, LASTA_ERR: false, els, BACK_KEEP_UI: 6,
             // 这一条只管"要不要亮 / 占位存回什么"，图标给个替身就行（真图标的形态由 2900 那段渲染断言管）
             ico: (k, c) => '<svg class="' + (c || 'ic') + '">' + k + '</svg>',
             guideExtra: () => { PROBE.n++; }, api: () => Promise.resolve({}),
@@ -3208,7 +3208,7 @@ process.on('unhandledRejection', crash);
     const runGuide = (s, w, a, bk) => {
       const boxes = {};
       const ctxG = {
-        LASTS: s, WHO: w, LASTA: a, GEX: { bk: bk, asked: true }, GKEY: 'mcpanel_guide_off',
+        LASTS: s, WHO: w, LASTA: a, GEX: { bk: bk, asked: true }, GKEY: 'mcpanel_guide_off', BACK_KEEP_UI: 6,
         $: id => (boxes[id] || (boxes[id] = { style: {}, innerHTML: '', textContent: '' })),
         dt: t => '2026-10-16 12:00', api: () => new Promise(() => {}),
         guideExtra() {}, localStorage: { getItem: () => null, setItem: () => {} },
@@ -7463,6 +7463,44 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     ok('保留策略 backupKeep 生效：未锁定只留最近 2 份，锁定的仍不删不占名额，随包清单仍读得出世界', kOk, kDetail);
   }
   {
+    let scOk = false, scDetail = '';
+    try {
+      const vm = require('vm');
+      const grab = name => {
+        const i = src.indexOf('function ' + name + '(');
+        if (i < 0) throw new Error('找不到 ' + name);
+        let d = 0, j = src.indexOf('{', i);
+        for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) return src.slice(i, k + 1); } }
+        throw new Error(name + ' 没闭合');
+      };
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-sidecar-'));
+      const files = [];
+      for (let i = 1; i <= 4; i++) {
+        const f = 'world-2026030' + i + '-000000.tar.gz';
+        files.push(f); fs.writeFileSync(path.join(dir, f), 'x' + i);
+      }
+      fs.writeFileSync(path.join(dir, files[0] + '.json'), JSON.stringify({ note: '删包失败不能把备注一起删了', worlds: [{ label: 'world' }] }));
+      const failAbs = path.join(dir, files[0]);
+      const wfs = {
+        readdirSync: (...a) => fs.readdirSync(...a),
+        readFileSync: (...a) => fs.readFileSync(...a),
+        unlinkSync: p => {
+          if (path.resolve(p) === path.resolve(failAbs)) { const e = new Error('file busy'); e.code = 'EBUSY'; throw e; }
+          return fs.unlinkSync(p);
+        }
+      };
+      const cx = { fs: wfs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, CFG: { backupKeep: 2 }, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
+      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('trimOldZips') + '\n' + grab('zipBackups'), vm.createContext(cx));
+      const dropped = cx.trimOldZips();
+      const kept0 = fs.existsSync(path.join(dir, files[0])), keptMeta = fs.existsSync(path.join(dir, files[0] + '.json'));
+      scOk = dropped === 1 && kept0 && keptMeta && !fs.existsSync(path.join(dir, files[1])) &&
+        !fs.existsSync(path.join(dir, files[1] + '.json')) && fs.existsSync(path.join(dir, files[2])) && fs.existsSync(path.join(dir, files[3]));
+      scDetail = '删=' + dropped + ' 占用包=' + kept0 + ' 备注侧车=' + keptMeta + ' 其余=' + (fs.existsSync(path.join(dir, files[1])) ? '未删' : '已删');
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    } catch (e) { scDetail = '抛错 ' + e.message; }
+    ok('保留策略回收护栏：tar.gz 删不掉（被占用）时保留它的备注侧车，只清理其他超限旧包', scOk, scDetail);
+  }
+  {
     let lkOk = false, lkDetail = '';
     try {
       const vm = require('vm');
@@ -7539,12 +7577,17 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     ['id="bkkeep"', 'id="lgkeep"', 'onclick="saveRetention()"', 'onclick="loadRetention()"', "api('/api/retention')",
       'id="bkq"', 'id="bklockonly"', 'oninput="renderBackTable()"', 'onchange="renderBackTable()"',
       'function renderBackTable()', 'function delBackup(', "post('/api/backups/delete'", 'onclick="delBackup(',
-      'disabled title="先解锁才能删除"', 'function paintJobPresets()', 'paintJobPresets();'
+      'disabled title="先解锁才能删除"', 'function paintJobPresets()', 'paintJobPresets();',
+      "over:()=>{loadRecent();loadTimeline();loadRetention();}",
+      "未锁定的整包留最新 '+BACK_KEEP_UI+' 份",
+      "if(!RETENTION)return toast('还没读到当前保留策略",
+      "if(r.failed)return toast('一个都没删掉：'+r.failed"
     ].every(s => page.text.includes(s)) &&
     page.text.includes('back:()=>{loadRetention();loadBack();') &&
     page.text.includes('jobs:()=>{loadJobsUI();loadRetention();}') &&
-    page.text.includes("document.querySelector('#jact option[value=\"cleanlogs\"]')"),
-    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 动态更新 cleanlogs 模板');
+    page.text.includes("document.querySelector('#jact option[value=\"cleanlogs\"]')") &&
+    page.text.includes("if(typeof renderGuide==='function')try{renderGuide();}catch(e){}"),
+    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

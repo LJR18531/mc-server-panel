@@ -4599,8 +4599,12 @@ function trimOldZips() {
   const keep = backupKeepN();
   let n = 0;
   for (const f of unlocked.slice(0, Math.max(0, unlocked.length - keep))) {
-    try { fs.unlinkSync(path.join(BACKUP_DIR, f)); n++; } catch (e) {}
-    try { fs.unlinkSync(path.join(BACKUP_DIR, f + '.json')); } catch (e) {}   // 清单跟着包走，别留孤儿
+    let gone = false;
+    try { fs.unlinkSync(path.join(BACKUP_DIR, f)); gone = true; n++; }
+    catch (e) { if (e && e.code === 'ENOENT') gone = true; }
+    // 包真的删掉了才清清单：删包失败（被杀软/备份进程占用）时如果先把 .json 删了，
+    // 备注/锁定元数据就丢了，下次重试还会把它当无主侧车。
+    if (gone) { try { fs.unlinkSync(path.join(BACKUP_DIR, f + '.json')); } catch (e) {} }
   }
   return n;
 }
