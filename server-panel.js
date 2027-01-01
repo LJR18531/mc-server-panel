@@ -6872,7 +6872,7 @@ function worldSpawn() {
 // 输出一个小体积方块盒（1 字节/格 + base64）给浏览器，由 Canvas 2D 逐像素做 DDA 光线步进。
 const PV_R = 24, PV_DOWN = 12, PV_UP = 22;
 const PV_CHUNK_CACHE = new Map();
-const PV_CHUNK_CACHE_MAX = 160;
+const PV_CHUNK_CACHE_MAX = 220;
 let PV_BIG0 = null;
 function pvBig0() { if (PV_BIG0 === null) { try { PV_BIG0 = BigInt(0); } catch (e) { PV_BIG0 = 0; } } return PV_BIG0; }
 function pvPaletteName(e) {
@@ -6880,13 +6880,19 @@ function pvPaletteName(e) {
   if (e && typeof e === 'object') return String(e[''] || e.id || e.Name || e.name || '');
   return '';
 }
-function pvDimensionDir(dim) {
-  const base = path.resolve(worldDir());
+function pvCanonDim(dim) {
   const raw = String(dim || 'minecraft:overworld').trim().replace(/^"|"$/g, '');
   let ns = 'minecraft', id = raw;
   const ci = raw.indexOf(':');
   if (ci >= 0) { ns = raw.slice(0, ci) || 'minecraft'; id = raw.slice(ci + 1); }
   if (!ns || !id || !/^[A-Za-z0-9_.-]+$/.test(ns) || !/^[A-Za-z0-9_./-]+$/.test(id) || id.split('/').includes('..')) return null;
+  return { id: ns + ':' + id, ns, name: id };
+}
+function pvDimensionDir(dim) {
+  const c = pvCanonDim(dim);
+  if (!c) return null;
+  const base = path.resolve(worldDir());
+  const { ns, name: id } = c;
   const cands = [path.join(base, 'dimensions', ns, id)];
   if (ns === 'minecraft' && id === 'overworld') cands.push(base);
   if (ns === 'minecraft' && id === 'the_nether') cands.push(path.join(base, 'DIM-1'));
@@ -6899,6 +6905,56 @@ function pvDimensionDir(dim) {
     } catch (e) {}
   }
   return null;
+}
+function pvListDims() {
+  const out = [];
+  const add = (id, name) => { if (!out.some(d => d.id === id) && pvDimensionDir(id)) out.push({ id, name: name || id }); };
+  add('minecraft:overworld', '主世界');
+  add('minecraft:the_nether', '下界');
+  add('minecraft:the_end', '末地');
+  let base;
+  try { base = path.resolve(worldDir()); } catch (e) { return out; }
+  try {
+    const droot = path.join(base, 'dimensions');
+    if (!fs.existsSync(droot)) return out;
+    for (const ns of fs.readdirSync(droot)) {
+      if (!/^[A-Za-z0-9_.-]+$/.test(ns)) continue;
+      const nd = path.join(droot, ns);
+      let st; try { st = fs.statSync(nd); } catch (e) { continue; }
+      if (!st.isDirectory()) continue;
+      for (const id of fs.readdirSync(nd)) {
+        const full = ns + ':' + id;
+        if (!out.some(d => d.id === full) && pvDimensionDir(full)) out.push({ id: full, name: full });
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+function pvDecodeSectionIndices(palLen, data) {
+  const a = new Uint16Array(4096);
+  if (!Array.isArray(data) || !data.length || palLen <= 1) return a;
+  const bits = Math.max(4, Math.ceil(Math.log2(Math.max(1, palLen))));
+  const per = Math.floor(64 / bits), mask = (1 << bits) - 1;
+  const B32 = BigInt(32), M32 = BigInt(0xffffffff);
+  let k = 0;
+  for (let li = 0; li < data.length && k < 4096; li++) {
+    const raw = data[li];
+    let lo = 0, hi = 0;
+    try {
+      const v = typeof raw === 'bigint' ? raw : BigInt(Math.trunc(Number(raw) || 0));
+      lo = Number(v & M32) >>> 0;
+      hi = Number((v >> B32) & M32) >>> 0;
+    } catch (e) {}
+    for (let j = 0; j < per && k < 4096; j++, k++) {
+      const o = j * bits;
+      let id;
+      if (o >= 32) id = (hi >>> (o - 32)) & mask;
+      else if (o + bits <= 32) id = (lo >>> o) & mask;
+      else id = ((lo >>> o) | (hi << (32 - o))) & mask;
+      a[k] = id < palLen ? id : 0;
+    }
+  }
+  return a;
 }
 function pvChunk(world, cx, cz) {
   const rx = Math.floor(cx / 32), rz = Math.floor(cz / 32);
@@ -6940,13 +6996,13 @@ function pvChunk(world, cx, cz) {
       const bs = s.block_states;
       const pal = Array.isArray(bs.palette) ? bs.palette.map(pvPaletteName) : [];
       if (!pal.length) continue;
-      sections[Number(s.Y)] = {
-        pal,
-        bits: Math.max(4, Math.ceil(Math.log2(Math.max(1, pal.length)))),
-        data: Array.isArray(bs.data) ? bs.data : null
-      };
+      // 单一空气/纯装饰的 section 直接丢掉：既不进内存，也不会在逐格渲染/编码时白跑 4096 次
+      if (pal.length === 1 && !pvBlockLook(pal[0])) continue;
+      const bits = Math.max(4, Math.ceil(Math.log2(Math.max(1, pal.length))));
+      const idx = pal.length > 1 ? pvDecodeSectionIndices(pal.length, Array.isArray(bs.data) ? bs.data : null) : null;
+      sections[Number(s.Y)] = { pal, bits, uniform: pal.length === 1, idx };
     }
-    const out = { sections };
+    const out = { sections, key, file, meta };
     PV_CHUNK_CACHE.set(key, out);
     if (PV_CHUNK_CACHE.size > PV_CHUNK_CACHE_MAX) PV_CHUNK_CACHE.delete(PV_CHUNK_CACHE.keys().next().value);
     return out;
@@ -6955,31 +7011,13 @@ function pvChunk(world, cx, cz) {
 }
 function pvSectionIndices(sec) {
   if (sec.idx) return sec.idx;
-  const a = new Uint16Array(4096);
-  const pal = sec.pal || [], data = sec.data;
-  if (!data || !data.length || pal.length <= 1) { sec.idx = a; return a; }
-  const bits = sec.bits || 4, per = Math.floor(64 / bits), mask = (1 << bits) - 1;
-  const B32 = BigInt(32), M32 = BigInt(0xffffffff);
-  let k = 0;
-  for (let li = 0; li < data.length && k < 4096; li++) {
-    const raw = data[li];
-    let lo = 0, hi = 0;
-    try {
-      const v = typeof raw === 'bigint' ? raw : BigInt(Math.trunc(Number(raw) || 0));
-      lo = Number(v & M32) >>> 0;
-      hi = Number((v >> B32) & M32) >>> 0;
-    } catch (e) {}
-    for (let j = 0; j < per && k < 4096; j++, k++) {
-      const o = j * bits;
-      let id;
-      if (o >= 32) id = (hi >>> (o - 32)) & mask;
-      else if (o + bits <= 32) id = (lo >>> o) & mask;
-      else id = ((lo >>> o) | (hi << (32 - o))) & mask;
-      a[k] = id < pal.length ? id : 0;
-    }
+  const pal = sec.pal || [];
+  if (sec.uniform) {
+    const a = new Uint16Array(4096);
+    sec.idx = a; return a;
   }
-  sec.idx = a;
-  return a;
+  sec.idx = pvDecodeSectionIndices(pal.length, sec.data);
+  return sec.idx;
 }
 function pvHsl(h, s, l) {
   const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
@@ -7082,9 +7120,19 @@ function pvBuildVolume(pose) {
       if (y0 > y1) continue;
       const x0 = Math.max(minX, cx * 16), x1 = Math.min(maxX, cx * 16 + 15);
       const z0 = Math.max(minZ, cz * 16), z1 = Math.min(maxZ, cz * 16 + 15);
-      const sec = ch.sections[ys], idx = pvSectionIndices(sec), pal = sec.pal || [];
+      const sec = ch.sections[ys], pal = sec.pal || [];
       const ids = new Uint8Array(pal.length);
       for (let i = 0; i < pal.length; i++) ids[i] = paletteId(pal[i]);
+      if (sec.uniform) {
+        const gid = ids[0] || 0;
+        if (!gid) continue;
+        for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) {
+          const base = ((y - minY) * dz + (z - minZ)) * dx - minX;
+          for (let x = x0; x <= x1; x++) vol[base + x] = gid;
+        }
+        continue;
+      }
+      const idx = pvSectionIndices(sec);
       for (let y = y0; y <= y1; y++) {
         const ly = (y & 15) << 8;
         for (let z = z0; z <= z1; z++) {
@@ -7142,6 +7190,93 @@ function pvSavedPose(name) {
       return { name, pos: p.pos.map(Number), rot: Array.isArray(p.rot) && p.rot.length >= 2 ? p.rot.slice(0, 2).map(Number) : [0, 0], dim: p.dim || 'minecraft:overworld', source: 'saved' };
   } catch (e) {}
   return null;
+}
+function pvPattern(name) {
+  const n = String(name || '').replace(/^minecraft:/, '');
+  if (/(planks|_log|_wood|_stem|_hyphae|bamboo_block)$/.test(n)) return 1;
+  if (/(bricks|stone_bricks|deepslate_bricks|nether_bricks|mud_bricks|tuff_bricks)$/.test(n)) return 2;
+  if (/(leaves|grass_block|moss|dirt|podzol|mycelium|sand|gravel|snow|wool|concrete|end_stone|netherrack)/.test(n)) return 3;
+  return 0;
+}
+// ---- 世界实时浏览：按区块流式下发紧凑方块段供浏览器本地渲染 ----
+const PV_CHUNK_ENC = new Map();
+const PV_CHUNK_ENC_MAX = 180;
+function pvEncodeChunk(dim, world, cx, cz) {
+  const ch = pvChunk(world, cx, cz);
+  if (!ch) return { found: false, dim, cx, cz };
+  if (PV_CHUNK_ENC.has(ch.key)) {
+    const hit = PV_CHUNK_ENC.get(ch.key); PV_CHUNK_ENC.delete(ch.key); PV_CHUNK_ENC.set(ch.key, hit); return hit;
+  }
+  const pal = [[0, 0, 0, 0, 0]];
+  const palKey = new Map();
+  const nameCache = new Map();
+  const lookId = rawName => {
+    const key = String(rawName || '');
+    if (nameCache.has(key)) return nameCache.get(key);
+    const look = pvBlockLook(key);
+    if (!look) { nameCache.set(key, 0); return 0; }
+    const rgb = look.c.map(v => Math.max(0, Math.min(255, Math.round(v))));
+    const t = pvPattern(key);
+    const pk = rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + (look.f || 0) + ',' + t;
+    let id = palKey.get(pk);
+    if (!id) {
+      id = pal.length;
+      pal.push([rgb[0], rgb[1], rgb[2], look.f || 0, t]);
+      palKey.set(pk, id);
+    }
+    nameCache.set(key, id);
+    return id;
+  };
+  const plan = [];
+  for (const ys of Object.keys(ch.sections)) {
+    const Y = Number(ys), sec = ch.sections[ys], palNames = sec.pal || [];
+    if (!palNames.length) continue;
+    const sp = new Uint16Array(palNames.length);
+    let allZero = true;
+    for (let i = 0; i < palNames.length; i++) {
+      sp[i] = lookId(palNames[i]);
+      if (sp[i]) allZero = false;
+    }
+    if (allZero) continue;
+    if (sec.uniform) { if (sp[0]) plan.push({ y: Y, u: sp[0] }); continue; }
+    const src = sec.idx || pvSectionIndices(sec);
+    const mapped = new Uint16Array(4096);
+    let first = -1, same = true;
+    for (let i = 0; i < 4096; i++) {
+      const g = sp[src[i]] || 0;
+      mapped[i] = g;
+      if (first < 0) first = g;
+      else if (g !== first) same = false;
+    }
+    if (same) { if (first) plan.push({ y: Y, u: first }); }
+    else plan.push({ y: Y, arr: mapped });
+  }
+  const width = pal.length <= 256 ? 1 : 2;
+  const secs = [];
+  let base = 0, hasSec = false;
+  for (const it of plan) {
+    if (it.u !== undefined) {
+      if (!it.u) continue;
+      secs.push({ y: it.y, u: it.u });
+    } else if (it.arr) {
+      const a = it.arr;
+      let buf;
+      if (width === 1) {
+        buf = Buffer.allocUnsafe(4096);
+        for (let i = 0; i < 4096; i++) buf[i] = a[i] & 255;
+      } else {
+        buf = Buffer.allocUnsafe(8192);
+        for (let i = 0; i < 4096; i++) buf.writeUInt16LE(a[i] & 65535, i * 2);
+      }
+      secs.push({ y: it.y, d: buf.toString('base64') });
+    }
+    if (!hasSec || it.y < base) { base = it.y; hasSec = true; }
+  }
+  secs.sort((a, b) => a.y - b.y);
+  const out = { found: true, dim, cx, cz, base: hasSec ? base : 0, w: width, pal, secs };
+  PV_CHUNK_ENC.set(ch.key, out);
+  if (PV_CHUNK_ENC.size > PV_CHUNK_ENC_MAX) PV_CHUNK_ENC.delete(PV_CHUNK_ENC.keys().next().value);
+  return out;
 }
 // ---- 离线玩家档案：直接读 players/data/<离线UUID>.dat，人不在线也能看 ----
 function itemBrief(it) {
@@ -8639,21 +8774,68 @@ function assetBackupKeep(v) {
   }
   return n;
 }
+// 旧库备份体积缓存：每个备份有 2800+ 个贴图文件，以前每次 GET /api/assetbackups 都同步 dirSize 递归 stat，
+// Windows 上一次要十几秒还会把整个面板事件循环卡死。这里改成缓存 + 异步后台统计：请求立刻返回，
+// 新备份/改动的目录排进后台队列慢慢量，量完下一次请求就是真实体积。
+const ASSET_BAK_SIZES = new Map();     // name -> { mtimeMs, bytes }
+const ASSET_BAK_QUEUE = new Set();
+let ASSET_BAK_WORKING = false;
+function assetBakScanNext() {
+  if (ASSET_BAK_WORKING) return;
+  const it = ASSET_BAK_QUEUE.values().next();
+  if (it.done) return;
+  ASSET_BAK_QUEUE.delete(it.value);
+  const name = it.value;
+  if (!ASSET_BAK_RE.test(name)) { setImmediate(assetBakScanNext); return; }
+  const abs = path.join(__dirname, name);
+  ASSET_BAK_WORKING = true;
+  (async () => {
+    let total = 0, mtimeMs = 0;
+    try {
+      const st = await fs.promises.stat(abs);
+      if (!st.isDirectory()) return;
+      mtimeMs = st.mtimeMs;
+      const stack = [abs];
+      while (stack.length) {
+        const dir = stack.pop();
+        let ents;
+        try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (e) { continue; }
+        await Promise.all(ents.map(async ent => {
+          const p = path.join(dir, ent.name);
+          if (ent.isDirectory()) { stack.push(p); return; }
+          if (!ent.isFile()) return;
+          try { total += (await fs.promises.stat(p)).size; } catch (e) {}
+        }));
+      }
+      ASSET_BAK_SIZES.set(name, { mtimeMs, bytes: total });
+    } catch (e) {}
+  })().finally(() => { ASSET_BAK_WORKING = false; setImmediate(assetBakScanNext); });
+}
+function assetBakSizeOf(name, mtimeMs) {
+  const hit = ASSET_BAK_SIZES.get(name);
+  if (hit && hit.mtimeMs === mtimeMs) return { bytes: hit.bytes, pending: false };
+  if (!ASSET_BAK_QUEUE.has(name)) { ASSET_BAK_QUEUE.add(name); setImmediate(assetBakScanNext); }
+  return { bytes: hit ? hit.bytes : 0, pending: true };
+}
 function assetBackupList() {
   let names = [];
   try { names = fs.readdirSync(__dirname).filter(n => ASSET_BAK_RE.test(n)); } catch (e) {}
   const items = [];
+  const seen = new Set();
   for (const name of names) {
+    seen.add(name);
     const abs = path.join(__dirname, name);
     try {
       const st = fs.statSync(abs);
       if (!st.isDirectory()) continue;
-      items.push({ name, bytes: Math.max(0, dirSize(abs)), at: st.mtimeMs });
+      const sz = assetBakSizeOf(name, st.mtimeMs);
+      items.push({ name, bytes: sz.bytes, pending: sz.pending, at: st.mtimeMs });
     } catch (e) {}
   }
+  for (const k of ASSET_BAK_SIZES.keys()) if (!seen.has(k)) ASSET_BAK_SIZES.delete(k);
   items.sort((a, b) => b.name.localeCompare(a.name));     // 目录名里就是时间戳，新的在前
   const total = items.reduce((n, x) => n + (x.bytes > 0 ? x.bytes : 0), 0);
-  return { items, totalMB: +(total / 1048576).toFixed(1), diskFreeGB: diskFreeGB(__dirname), keep: 3 };
+  return { items, pendingSizes: items.some(x => x.pending), totalMB: +(total / 1048576).toFixed(1), diskFreeGB: diskFreeGB(__dirname), keep: 3 };
 }
 function cleanAssetBackups(keep) {
   const n = assetBackupKeep(keep);
@@ -9818,6 +10000,33 @@ WantedBy=multi-user.target
         return send(200, view);
       } catch (e) {
         return send(500, { error: '生成视角失败：' + String(e && e.message || e).slice(0, 120) });
+      }
+    }
+
+    // 世界实时浏览：维度清单 + 出生点，以及按区块流式读取（同一区块的编码结果带 LRU 缓存）
+    if (u.pathname === '/api/worldmeta') {
+      const dims = pvListDims();
+      const sp = worldSpawn();
+      let spawn = sp && [sp.x, sp.y, sp.z].every(Number.isFinite)
+        ? { dim: 'minecraft:' + String(sp.dim || 'overworld').replace(/^minecraft:/, ''), x: Number(sp.x), y: Number(sp.y), z: Number(sp.z) }
+        : { dim: 'minecraft:overworld', x: 0, y: 90, z: 0 };
+      if (!dims.some(d => d.id === spawn.dim)) spawn.dim = dims[0] ? dims[0].id : 'minecraft:overworld';
+      return send(200, { dims, spawn });
+    }
+    if (u.pathname === '/api/worldchunk') {
+      const dimObj = pvCanonDim(u.searchParams.get('dim') || 'minecraft:overworld');
+      const cxRaw = String(u.searchParams.get('cx') == null ? '' : u.searchParams.get('cx'));
+      const czRaw = String(u.searchParams.get('cz') == null ? '' : u.searchParams.get('cz'));
+      if (!dimObj || !/^-?\d{1,7}$/.test(cxRaw) || !/^-?\d{1,7}$/.test(czRaw))
+        return send(400, { error: '维度或区块坐标不合法（cx/cz 必须是整数）' });
+      const cx = Number(cxRaw), cz = Number(czRaw);
+      if (Math.abs(cx) > 1875000 || Math.abs(cz) > 1875000) return send(400, { error: '区块坐标超出可浏览范围' });
+      const world = pvDimensionDir(dimObj.id);
+      if (!world) return send(404, { error: '找不到维度「' + dimObj.id + '」的区块目录' });
+      try {
+        return send(200, pvEncodeChunk(dimObj.id, world, cx, cz));
+      } catch (e) {
+        return send(500, { error: '读取区块失败：' + String(e && e.message || e).slice(0, 120) });
       }
     }
 

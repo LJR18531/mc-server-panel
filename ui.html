@@ -987,6 +987,28 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
 #pvnote{margin:0 12px 12px}
 body.lowfx #pvbox{background-color:var(--surface)}
 @media (max-width:640px){#pv{padding:8px}#pvbox{width:100%}#pvhead{padding:8px 10px}}
+/* 世界实时浏览弹窗：按区块流式读取 + Canvas 实时渲染 */
+#wv{position:fixed;inset:0;z-index:210;display:none;align-items:center;justify-content:center;padding:16px;
+  background:var(--scrim);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+#wv.on{display:flex}
+#wvbox{width:min(980px,96vw);max-height:94vh;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r);box-shadow:var(--sh-pop);overflow:hidden;display:flex;flex-direction:column}
+#wvhead{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#wvhead b{font-size:var(--fs-2)}
+#wvstage{position:relative;background:var(--sunken);aspect-ratio:16/9;width:100%;overflow:hidden}
+#wvc{display:block;width:100%;height:100%;image-rendering:pixelated;touch-action:none;cursor:grab;outline:none}
+#wvc.grab{cursor:grabbing}
+#wvload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
+  padding:16px;color:var(--txt);background:color-mix(in srgb,var(--surface) 88%,transparent);font-size:var(--fs-2);line-height:1.5}
+#wvbar{display:flex;align-items:center;gap:8px;padding:10px 12px 4px;flex-wrap:wrap}
+#wvbar input[type=number]{width:78px}
+#wvmeta{margin-left:auto}
+#wvnote{margin:0 12px 12px}
+#wvtouch{display:none;gap:6px;padding:0 12px 8px;flex-wrap:wrap}
+#wvtouch button{min-width:54px}
+body.lowfx #wvbox{background-color:var(--surface)}
+@media (hover:none),(pointer:coarse){#wvtouch{display:flex}}
+@media (max-width:640px){#wv{padding:8px}#wvbox{width:100%}#wvhead{padding:8px 10px}#wvbar{gap:6px}#wvbar input[type=number]{width:70px}}
 </style>
 <script>
 /* 主题必须在首屏绘制之前就落到 <html> 上，否则刷新时会闪一下另一套配色（浅色→深色→浅色）。
@@ -1304,6 +1326,7 @@ body.lowfx #pvbox{background-color:var(--surface)}
 <section id="s-on">
    <div class="ptitle"><h2>在线玩家</h2><p>现在在线的人：血条、模式、坐标、权限，以及批量操作</p></div><div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-user"></use></svg> 在线玩家</h2>
   <div class="row"><button class="b" onclick="loadOnline()">刷新</button>
+  <button class="b" onclick="wvOpen()">浏览世界</button>
   <label class="hint" style="margin:0"><input type="checkbox" id="autoOn" style="vertical-align:-2px"> 每 8 秒自动刷新</label>
   <span class="hint" id="oncnt"></span></div>
   <div id="online" class="scroll" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div>
@@ -1569,7 +1592,11 @@ body.lowfx #pvbox{background-color:var(--surface)}
   <pre id="jobout" style="display:none"></pre></div></section>
 <!-- ============ 预生成与世界 ============ -->
 <section id="s-gen">
-   <div class="ptitle"><h2>预生成与世界</h2><p>世界大小、区块预生成进度、维度清单，以及常加载区块</p></div><div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-globe"></use></svg> 区块预生成（Chunky）</h2>
+   <div class="ptitle"><h2>预生成与世界</h2><p>世界大小、区块预生成进度、维度清单，以及常加载区块</p></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-globe"></use></svg> 世界实时浏览</h2>
+  <div class="row"><button class="b go" onclick="wvOpen()">打开世界浏览</button>
+   <span class="hint">像游戏里一样实时飞行查看整个已保存世界：WASD/鼠标拖动，切换维度、坐标跳转，周围区块随移动流式加载</span></div></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-globe"></use></svg> 区块预生成（Chunky）</h2>
   <div class="row"><button class="b" onclick="ck('spawn')">中心定位到出生点</button>
    <button class="b" onclick="ck('worldborder')">按世界边界</button>
    <input id="ckr" value="500" style="width:90px" placeholder="半径"><button class="b" onclick="ckRadius()">设半径</button>
@@ -1927,10 +1954,47 @@ body.lowfx #pvbox{background-color:var(--surface)}
     </div>
     <div id="pvbar">
       <button class="b sm go" onclick="pvLoad()">刷新视角</button>
-      <label class="hint"><input type="checkbox" id="pvauto" checked onchange="pvSchedule()"> 每 3 秒跟随</label>
+      <button class="b sm" onclick="wvFromPV()">自由浏览世界</button>
+      <label class="hint"><input type="checkbox" id="pvauto" checked onchange="pvSchedule()"> 实时跟随（1 秒）</label>
       <span class="hint" id="pvmeta" style="margin-left:auto"></span>
     </div>
     <p class="hint" id="pvnote">用服务端存档方块和玩家实时坐标/朝向在浏览器本地渲染的第一人称画面，不需要客户端装模组或上传截图；离线玩家显示存档里的上次视角。</p>
+  </div>
+</div>
+<div id="wv" role="dialog" aria-modal="true" aria-label="世界实时浏览">
+  <div id="wvbox">
+    <div id="wvhead">
+      <div style="min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <b>世界实时浏览</b><span id="wvpos" class="tag"></span>
+      </div>
+      <span style="flex:1"></span>
+      <button class="b sm" onclick="wvClose()">关闭 (Esc)</button>
+    </div>
+    <div id="wvstage">
+      <canvas id="wvc" width="320" height="180" tabindex="0" aria-label="世界实时浏览画面"></canvas>
+      <div id="wvload">正在读取世界信息…</div>
+    </div>
+    <div id="wvbar">
+      <select id="wvdim" onchange="wvDimChange()" title="切换维度"></select>
+      <input id="wvx" type="number" step="1" placeholder="X" aria-label="X 坐标">
+      <input id="wvy" type="number" step="1" placeholder="Y" aria-label="Y 坐标" title="Y 坐标（-64 ~ 319）">
+      <input id="wvz" type="number" step="1" placeholder="Z" aria-label="Z 坐标">
+      <button class="b sm go" onclick="wvJumpInputs()">前往</button>
+      <button class="b sm" onclick="wvToSpawn()">出生点</button>
+      <select id="wvspeed" onchange="wvSpeedChange()" title="移动速度">
+        <option value="4">步行 4</option><option value="12" selected>飞行 12</option>
+        <option value="32">快速 32</option><option value="96">极速 96</option></select>
+      <span class="hint" id="wvmeta" style="margin-left:auto"></span>
+    </div>
+    <div id="wvtouch" aria-label="触控移动按键">
+      <button class="b sm" onpointerdown="wvHold('KeyW',true)" onpointerup="wvHold('KeyW',false)" onpointerleave="wvHold('KeyW',false)" onpointercancel="wvHold('KeyW',false)">前</button>
+      <button class="b sm" onpointerdown="wvHold('KeyS',true)" onpointerup="wvHold('KeyS',false)" onpointerleave="wvHold('KeyS',false)" onpointercancel="wvHold('KeyS',false)">后</button>
+      <button class="b sm" onpointerdown="wvHold('KeyA',true)" onpointerup="wvHold('KeyA',false)" onpointerleave="wvHold('KeyA',false)" onpointercancel="wvHold('KeyA',false)">左</button>
+      <button class="b sm" onpointerdown="wvHold('KeyD',true)" onpointerup="wvHold('KeyD',false)" onpointerleave="wvHold('KeyD',false)" onpointercancel="wvHold('KeyD',false)">右</button>
+      <button class="b sm" onpointerdown="wvHold('Space',true)" onpointerup="wvHold('Space',false)" onpointerleave="wvHold('Space',false)" onpointercancel="wvHold('Space',false)">升</button>
+      <button class="b sm" onpointerdown="wvHold('ShiftLeft',true)" onpointerup="wvHold('ShiftLeft',false)" onpointerleave="wvHold('ShiftLeft',false)" onpointercancel="wvHold('ShiftLeft',false)">降</button>
+    </div>
+    <p class="hint" id="wvnote">用已保存的区块在浏览器里实时渲染：W/A/S/D 移动，空格上升、Shift 下降，方向键或拖动画面转视角，滚轮调速；可以切换维度、填坐标跳到任意位置，周围区块随移动流式加载。</p>
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite" aria-label="操作反馈"></div>
@@ -2931,7 +2995,7 @@ let PV_NAME='', PV_DATA=null, PV_TIMER=0, PV_BUSY=false, PV_REQ=0, PV_RETURN=nul
 function pvSchedule(){
   if(PV_TIMER){clearInterval(PV_TIMER);PV_TIMER=0;}
   const m=$('pv'); if(!m||!m.classList.contains('on'))return;
-  if($('pvauto')&&$('pvauto').checked)PV_TIMER=setInterval(()=>pvLoad(),3000);
+  if($('pvauto')&&$('pvauto').checked)PV_TIMER=setInterval(()=>pvLoad(),1000);
 }
 function pvOpen(name){
   name=String(name||'').trim(); if(!name)return;
@@ -3067,6 +3131,632 @@ function pvRender(v){
   c.lineWidth=1.5;c.strokeStyle='rgba(255,255,255,.85)';c.shadowColor='rgba(0,0,0,.6)';c.shadowBlur=2;
   c.beginPath();c.moveTo(W/2-7,H/2);c.lineTo(W/2+7,H/2);c.moveTo(W/2,H/2-7);c.lineTo(W/2,H/2+7);c.stroke();
   c.restore();
+}
+// ==================== 世界实时浏览（区块流式加载 + 本地实时渲染，可飞行/传送查看整个世界） ====================
+const WV_R=3, WV_VIEW=36, WV_KOFF=2097152, WV_KMUL=4194304;
+const WV_RES=[[240,135],[320,180],[400,225],[480,270],[640,360]];
+const WV_VX=112, WV_VZ=112, WV_VY=384, WV_VBY=-64, WV_VS=WV_VX*WV_VZ;
+const WV_GPAL=new Map(), WV_GR=new Uint8Array(65536), WV_GG=new Uint8Array(65536), WV_GB=new Uint8Array(65536), WV_GF=new Uint8Array(65536), WV_GPAT=new Uint8Array(65536);
+let WV_GN=1, WV_VOL=null, WV_COCC=null, WV_VCX=0, WV_VCZ=0, WV_VOX=0, WV_VOZ=0, WV_IMG=null, WV_IMGW=0, WV_IMGH=0, WV_RAYS=null;
+const WV_CODES=new Set(['KeyW','KeyS','KeyA','KeyD','Space','ShiftLeft','ShiftRight','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+let WV_OPEN=false, WV_GEN=0, WV_META=null, WV_DIM='minecraft:overworld', WV_POS=[0,90,0], WV_YAW=0, WV_PITCH=0;
+let WV_SPEED=12, WV_KEYS=Object.create(null), WV_CH=new Map(), WV_PEND=new Set(), WV_FAIL=new Map();
+let WV_RAF=0, WV_LAST=0, WV_DIRTY=true, WV_DRAG=null, WV_DRAW_MS=0, WV_GAP_MS=0, WV_FRAMES=0, WV_QL=1, WV_QL_HOLD=0;
+let WV_HUD_AT=0, WV_STREAM_AT=0, WV_SCAN_AT=0, WV_PUMP=0, WV_ERR_AT=0, WV_RETURN=null;
+function wvPerf(){return (window.performance&&window.performance.now)?window.performance.now():Date.now();}
+function wvNormDim(s){s=String(s||'minecraft:overworld').trim().replace(/^"|"$/g,'');return s.includes(':')?s:'minecraft:'+s;}
+function wvChunkKey(cx,cz){return (cx+WV_KOFF)*WV_KMUL+(cz+WV_KOFF);}
+function wvGid(col){
+  if(!col)return 0;
+  const r=col[0]|0,g=col[1]|0,b=col[2]|0,fl=(col[3]|0)&3,pt=(col[4]|0)&3;
+  const key=((((r<<8)|g)<<8|b)<<4)|(fl<<2)|pt;
+  let id=WV_GPAL.get(key);
+  if(id)return id;
+  if(WV_GN>=65535)return 1;
+  id=WV_GN++; WV_GPAL.set(key,id);
+  WV_GR[id]=r; WV_GG[id]=g; WV_GB[id]=b; WV_GF[id]=fl; WV_GPAT[id]=pt;
+  return id;
+}
+function wvDecodeChunk(r,cx,cz){
+  if(!r||r.found===false)return {found:false,cx,cz};
+  const pal=Array.isArray(r.pal)?r.pal:[[0,0,0,0,0]];
+  const lut=new Uint16Array(pal.length);
+  for(let i=1;i<pal.length;i++)lut[i]=wvGid(pal[i]);
+  const base=Number.isFinite(+r.base)?+r.base:0;
+  const w=+r.w===2?2:1;
+  const sec=[];
+  const list=Array.isArray(r.secs)?r.secs:[];
+  for(const it of list){
+    if(!it)continue;
+    const y=+it.y; if(!Number.isFinite(y))continue;
+    const slot=y-base; if(slot<0||slot>255)continue;
+    if(it.u){
+      const u=+it.u;
+      const gid=u>0&&u<lut.length?lut[u]:0;
+      if(gid)sec[slot]={u:gid,idx:null};
+    }else if(typeof it.d==='string'&&it.d){
+      const buf=pvDecodeB64(it.d);
+      let raw;
+      if(w===2){
+        const len=buf.length>>1, u=new Uint16Array(len);
+        for(let i=0;i<len;i++)u[i]=buf[i*2]|(buf[i*2+1]<<8);
+        raw=u;
+      }else raw=buf;
+      if(raw.length>=4096){
+        const g=new Uint16Array(4096);
+        let any=0;
+        for(let i=0;i<4096;i++){const v=raw[i]; const gid=v<lut.length?lut[v]:0; g[i]=gid; if(gid)any=1;}
+        if(any)sec[slot]={u:0,idx:g};
+      }
+    }
+  }
+  return {found:true,cx,cz,base,sec};
+}
+function wvBlitChunk(ch,V){
+  if(!ch||!ch.found||!V)return;
+  const OCC=WV_COCC; if(!OCC)return;
+  const x0=(ch.cx-(WV_VCX-3))*16, z0=(ch.cz-(WV_VCZ-3))*16;
+  if(x0<0||z0<0||x0>=WV_VX||z0>=WV_VZ)return;
+  const CX=WV_VX>>4, CZ=WV_VZ>>4;
+  const ox=x0>>4, oz=z0>>4;
+  const sec=ch.sec, base=ch.base;
+  for(let s=0;s<sec.length;s++){
+    const sc=sec[s]; if(!sc)continue;
+    const sy=base+s+4; if(sy<0||sy>=24)continue;
+    const yb=sy*16, cell=(sy*CZ+oz)*CX+ox;
+    if(!sc.idx){
+      const gid=sc.u; if(!gid)continue;
+      OCC[cell]=1;
+      for(let ly=0;ly<16;ly++){
+        let vo=((yb+ly)*WV_VZ+z0)*WV_VX+x0;
+        for(let lz=0;lz<16;lz++){ V.fill(gid,vo,vo+16); vo+=WV_VX; }
+      }
+    }else{
+      const idx=sc.idx;
+      let any=0;
+      for(let ly=0;ly<16;ly++){
+        let vo=((yb+ly)*WV_VZ+z0)*WV_VX+x0;
+        let io=ly<<8;
+        for(let lz=0;lz<16;lz++){
+          for(let lx=0;lx<16;lx++){const gv=idx[io+lx];V[vo+lx]=gv;any|=gv;}
+          vo+=WV_VX; io+=16;
+        }
+      }
+      if(any)OCC[cell]=1;
+    }
+  }
+}
+function wvRebuildVolume(){
+  const cx=Math.floor(WV_POS[0]/16), cz=Math.floor(WV_POS[2]/16);
+  if(!WV_VOL)WV_VOL=new Uint16Array(WV_VX*WV_VZ*WV_VY);
+  else WV_VOL.fill(0);
+  WV_COCC=new Uint8Array((WV_VX>>4)*(WV_VZ>>4)*(WV_VY>>4));
+  WV_VCX=cx; WV_VCZ=cz; WV_VOX=(cx-3)*16; WV_VOZ=(cz-3)*16;
+  for(const ch of WV_CH.values())wvBlitChunk(ch,WV_VOL);
+}
+function wvSetInputs(){
+  const p=WV_POS;
+  if($('wvx'))$('wvx').value=Math.round(p[0]*10)/10;
+  if($('wvy'))$('wvy').value=Math.round(p[1]*10)/10;
+  if($('wvz'))$('wvz').value=Math.round(p[2]*10)/10;
+  if($('wvdim'))$('wvdim').value=WV_DIM;
+}
+function wvClearKeys(){
+  WV_KEYS=Object.create(null); WV_DRAG=null;
+  const cv=$('wvc'); if(cv)cv.classList.remove('grab');
+}
+function wvHold(code,on){
+  if(!WV_OPEN)return;
+  WV_KEYS[code]=!!on;
+  if(on)WV_DIRTY=true;
+}
+function wvSpeedChange(){
+  const v=parseFloat(($('wvspeed')||{}).value);
+  if(Number.isFinite(v)&&v>0)WV_SPEED=v;
+  wvUpdateHUD(true);
+}
+function wvDirName(yaw){
+  const n=((yaw%360)+360)%360;
+  const names=['南','西南','西','西北','北','东北','东','东南'];
+  return names[Math.round(n/45)%8]+' '+Math.round(n)+'°';
+}
+function wvUpdateHUD(force){
+  if(!WV_OPEN)return;
+  const now=wvPerf();
+  if(!force&&now-WV_HUD_AT<150)return;
+  WV_HUD_AT=now;
+  const p=WV_POS;
+  const x=Math.floor(p[0]),y=Math.floor(p[1]),z=Math.floor(p[2]);
+  let dn=WV_DIM;
+  if(WV_META&&Array.isArray(WV_META.dims)){const d=WV_META.dims.find(o=>o.id===WV_DIM); if(d)dn=d.name||d.id;}
+  const tagT=dn+' · '+x+', '+y+', '+z;
+  const posEl=$('wvpos'); if(posEl&&posEl.textContent!==tagT)posEl.textContent=tagT;
+  const cx0=Math.floor(p[0]/16),cz0=Math.floor(p[2]/16);
+  let loaded=0,needed=0;
+  for(let dx=-WV_R;dx<=WV_R;dx++)for(let dz=-WV_R;dz<=WV_R;dz++){
+    needed++;
+    if(WV_CH.has(wvChunkKey(cx0+dx,cz0+dz)))loaded++;
+  }
+  const meta=wvDirName(WV_YAW)+' · 区块 '+loaded+'/'+needed+(WV_PEND.size?'（读取中）':'')+' · '+WV_SPEED+' 格/秒'+(WV_DRAW_MS?' · '+Math.round(WV_DRAW_MS)+'ms':'');
+  const mt=$('wvmeta'); if(mt&&mt.textContent!==meta)mt.textContent=meta;
+}
+function wvJumpInputs(){
+  if(!WV_OPEN)return;
+  const x=Number(($('wvx')||{}).value), y=Number(($('wvy')||{}).value), z=Number(($('wvz')||{}).value);
+  if(![x,y,z].every(Number.isFinite))return toast('X / Y / Z 都要填数字','err');
+  const sel=$('wvdim'); const dim=sel?sel.value:'';
+  if(!WV_META||!Array.isArray(WV_META.dims)||!WV_META.dims.some(d=>d.id===dim))return toast('先选一个可用维度','err');
+  wvTeleport(dim,x,y,z);
+}
+function wvToSpawn(){
+  if(!WV_OPEN)return;
+  if(!WV_META||!WV_META.spawn)return toast('读不到世界出生点','err');
+  const sp=WV_META.spawn;
+  let dim=wvNormDim(sp.dim||'minecraft:overworld');
+  if(!Array.isArray(WV_META.dims)||!WV_META.dims.some(d=>d.id===dim))dim=WV_DIM;
+  wvTeleport(dim,+sp.x+0.5,+sp.y+2.62,+sp.z+0.5);
+  wvSetInputs();
+}
+function wvDimChange(){
+  if(!WV_OPEN)return;
+  const sel=$('wvdim'); const dim=sel?sel.value:'';
+  if(!dim||dim===WV_DIM)return;
+  wvTeleport(dim,WV_POS[0],WV_POS[1],WV_POS[2]);
+}
+function wvTeleport(dim,x,y,z){
+  if(!WV_OPEN)return;
+  if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))return toast('坐标要是数字','err');
+  if(Math.abs(x)>29999984||Math.abs(z)>29999984||y<-64||y>319)return toast('坐标超出可浏览范围（Y 需在 -64 ~ 319）','err');
+  const changed=dim!==WV_DIM;
+  WV_DIM=dim; WV_POS=[x,y,z];
+  if(changed){
+    WV_CH=new Map(); WV_PEND=new Set(); WV_FAIL=new Map(); WV_VOL=null; WV_COCC=null;
+  }
+  const sel=$('wvdim'); if(sel&&sel.value!==dim)sel.value=dim;
+  WV_DIRTY=true;
+  wvUpdateHUD(true);
+  wvStream(true);
+  wvPumpSoon();
+  const cv=$('wvc'); if(cv){try{cv.focus({preventScroll:true});}catch(e){}}
+}
+function wvMissingChunks(){
+  const cx0=Math.floor(WV_POS[0]/16),cz0=Math.floor(WV_POS[2]/16);
+  const out=[];
+  for(let dx=-WV_R;dx<=WV_R;dx++)for(let dz=-WV_R;dz<=WV_R;dz++){
+    const cx=cx0+dx,cz=cz0+dz,k=wvChunkKey(cx,cz);
+    if(WV_CH.has(k)||WV_PEND.has(k))continue;
+    const f=WV_FAIL.get(k); if(f&&Date.now()-f<5000)continue;
+    out.push({cx,cz,d:dx*dx+dz*dz});
+  }
+  out.sort((a,b)=>a.d-b.d);
+  return out;
+}
+function wvPumpSoon(){
+  if(WV_PUMP||!WV_OPEN)return;
+  WV_PUMP=setTimeout(()=>{WV_PUMP=0; if(WV_OPEN)wvStream(true);},12);
+}
+function wvStream(force){
+  if(!WV_OPEN)return;
+  const now=wvPerf();
+  if(!force&&now-WV_STREAM_AT<90)return;
+  WV_STREAM_AT=now;
+  const chunks=WV_CH, pend=WV_PEND, gen=WV_GEN, dim=WV_DIM;
+  const cx0=Math.floor(WV_POS[0]/16),cz0=Math.floor(WV_POS[2]/16);
+  if(chunks.size>140){
+    for(const [k,ch] of chunks){
+      if(!ch||Math.abs(ch.cx-cx0)>WV_R+2||Math.abs(ch.cz-cz0)>WV_R+2)chunks.delete(k);
+    }
+  }
+  let slots=4-pend.size;
+  if(slots<=0)return;
+  const want=wvMissingChunks();
+  while(slots>0&&want.length){
+    const it=want.shift();
+    const k=wvChunkKey(it.cx,it.cz);
+    if(chunks.has(k)||pend.has(k))continue;
+    pend.add(k);
+    api('/api/worldchunk?dim='+encodeURIComponent(dim)+'&cx='+it.cx+'&cz='+it.cz)
+      .then(r=>{
+        if(gen!==WV_GEN||!WV_OPEN||dim!==WV_DIM)return;
+        const ch=wvDecodeChunk(r,it.cx,it.cz);
+        chunks.set(k,ch);
+        if(WV_VOL&&Math.abs(it.cx-WV_VCX)<=3&&Math.abs(it.cz-WV_VCZ)<=3)wvBlitChunk(ch,WV_VOL);
+        WV_FAIL.delete(k);
+        if(chunks.size>200){
+          for(const [ok,och] of chunks){
+            if(!och||Math.abs(och.cx-cx0)>WV_R+2||Math.abs(och.cz-cz0)>WV_R+2){chunks.delete(ok);break;}
+          }
+        }
+        const ld0=$('wvload');
+        if(ld0&&ld0.style.display!=='none'&&it.cx===Math.floor(WV_POS[0]/16)&&it.cz===Math.floor(WV_POS[2]/16))ld0.style.display='none';
+        WV_DIRTY=true;
+      })
+      .catch(e=>{
+        if(gen!==WV_GEN||!WV_OPEN)return;
+        WV_FAIL.set(k,Date.now());
+        if(!chunks.size){
+          const ld=$('wvload');
+          if(ld&&ld.style.display!=='none'){ld.style.display='flex';ld.textContent='区块读取失败：'+String(e&&e.message||e).slice(0,100);}
+          else if(!WV_ERR_AT||Date.now()-WV_ERR_AT>5000){WV_ERR_AT=Date.now(); toast('区块读取失败：'+String(e&&e.message||e).slice(0,80),'err');}
+        }
+      })
+      .finally(()=>{
+        pend.delete(k);
+        if(gen===WV_GEN&&WV_OPEN)wvPumpSoon();
+      });
+    slots--;
+  }
+  if(want.length&&!WV_PUMP){
+    WV_PUMP=setTimeout(()=>{WV_PUMP=0; if(WV_OPEN)wvStream(true);},30);
+  }
+}
+function wvHasMoveKey(){
+  const K=WV_KEYS;
+  return !!(K.KeyW||K.KeyS||K.KeyA||K.KeyD||K.Space||K.ShiftLeft||K.ShiftRight||K.ArrowLeft||K.ArrowRight||K.ArrowUp||K.ArrowDown);
+}
+function wvMoveCamera(dt){
+  const K=WV_KEYS;
+  const rs=110;
+  if(K.ArrowLeft)WV_YAW-=rs*dt;
+  if(K.ArrowRight)WV_YAW+=rs*dt;
+  if(K.ArrowUp)WV_PITCH-=rs*0.7*dt;
+  if(K.ArrowDown)WV_PITCH+=rs*0.7*dt;
+  if(WV_PITCH>89.9)WV_PITCH=89.9; if(WV_PITCH<-89.9)WV_PITCH=-89.9;
+  const yr=WV_YAW*Math.PI/180;
+  const fx=-Math.sin(yr),fz=Math.cos(yr);
+  const rx=-fz,rz=fx;
+  let mx=0,mz=0,my=0;
+  if(K.KeyW){mx+=fx;mz+=fz;} if(K.KeyS){mx-=fx;mz-=fz;}
+  if(K.KeyD){mx+=rx;mz+=rz;} if(K.KeyA){mx-=rx;mz-=rz;}
+  if(K.Space)my+=1;
+  if(K.ShiftLeft||K.ShiftRight)my-=1;
+  const len=Math.hypot(mx,mz);
+  if(len>0){mx/=len;mz/=len;}
+  if(mx||mz||my){
+    const sp=WV_SPEED;
+    WV_POS[0]=Math.max(-29999984,Math.min(29999984,WV_POS[0]+mx*sp*dt));
+    WV_POS[2]=Math.max(-29999984,Math.min(29999984,WV_POS[2]+mz*sp*dt));
+    WV_POS[1]=Math.max(-64,Math.min(319.9,WV_POS[1]+my*sp*dt));
+    return true;
+  }
+  return !!(K.ArrowLeft||K.ArrowRight||K.ArrowUp||K.ArrowDown);
+}
+function wvApplyRes(){
+  const cv=$('wvc'); if(!cv)return;
+  const r=WV_RES[WV_QL]; if(cv.width!==r[0]||cv.height!==r[1]){cv.width=r[0];cv.height=r[1];}
+  WV_DIRTY=true;
+  WV_DRAW_MS=0; WV_GAP_MS=0; WV_FRAMES=0;
+}
+function wvBuildRays(W,H){
+  const N=W*H;
+  let R=WV_RAYS;
+  if(!R||R.W!==W||R.H!==H){
+    R=WV_RAYS={W,H,yaw:NaN,pitch:NaN,dx:new Float32Array(N),dy:new Float32Array(N),dz:new Float32Array(N),sun:new Float32Array(N),rowR:new Float32Array(H),rowG:new Float32Array(H),rowB:new Float32Array(H)};
+  }
+  if(R.yaw===WV_YAW&&R.pitch===WV_PITCH&&R.dim===WV_DIM)return R;
+  R.yaw=WV_YAW; R.pitch=WV_PITCH; R.dim=WV_DIM;
+  const dimSky=WV_DIM==='minecraft:the_nether'?[128,52,34,38,12,12]:(WV_DIM==='minecraft:the_end'?[46,34,74,12,10,26]:[196,221,246,92,146,220]);
+  const over=WV_DIM==='minecraft:overworld';
+  const yr=WV_YAW*Math.PI/180,pr=WV_PITCH*Math.PI/180,cp=Math.cos(pr);
+  const fx=-Math.sin(yr)*cp,fy=-Math.sin(pr),fz=Math.cos(yr)*cp;
+  const hl=Math.sqrt(fx*fx+fz*fz)||1;
+  const rx=-fz/hl,rz=fx/hl;
+  const ux=-rz*fy,uy=rz*fx-rx*fz,uz=rx*fy;
+  const tanY=Math.tan(Math.PI/6),tanX=tanY*W/H;
+  const sunL=Math.sqrt(0.38*0.38+0.52*0.52+0.76*0.76);
+  const sunX=-0.38/sunL,sunY=0.52/sunL,sunZ=0.76/sunL;
+  const dxs=R.dx,dys=R.dy,dzs=R.dz,suns=R.sun,rowR=R.rowR,rowG=R.rowG,rowB=R.rowB;
+  let p=0;
+  for(let j=0;j<H;j++){
+    const ny=1-2*(j+0.5)/H,vy=ny*tanY;
+    const dxC=fx+ux*vy,dyU=fy+uy*vy,dzC=fz+uz*vy;
+    const invC=1/Math.sqrt(dxC*dxC+dyU*dyU+dzC*dzC);
+    let st=0.46+dyU*invC*1.55; if(st<0)st=0; else if(st>1)st=1;
+    rowR[j]=dimSky[0]+(dimSky[3]-dimSky[0])*st;
+    rowG[j]=dimSky[1]+(dimSky[4]-dimSky[1])*st;
+    rowB[j]=dimSky[2]+(dimSky[5]-dimSky[2])*st;
+    for(let i=0;i<W;i++,p++){
+      const nx=2*(i+0.5)/W-1;
+      let dx=dxC+rx*nx*tanX,dy=dyU,dz=dzC+rz*nx*tanX;
+      const inv=1/Math.sqrt(dx*dx+dy*dy+dz*dz);
+      dx*=inv;dy*=inv;dz*=inv;
+      dxs[p]=dx;dys[p]=dy;dzs[p]=dz;
+      const sd=dx*sunX+dy*sunY+dz*sunZ;
+      suns[p]=(over&&sd>0.9)?Math.pow(sd,48):0;
+    }
+  }
+  return R;
+}
+function wvRender(){
+  if(!WV_OPEN)return;
+  const cv=$('wvc'); if(!cv)return;
+  const c=cv.getContext('2d'); if(!c)return;
+  const W=cv.width,H=cv.height;
+  if(!WV_IMG||WV_IMGW!==W||WV_IMGH!==H){WV_IMG=c.createImageData(W,H);WV_IMGW=W;WV_IMGH=H;}
+  const img=WV_IMG,px=img.data;
+  const ex=WV_POS[0],ey=WV_POS[1],ez=WV_POS[2];
+  if(ey<WV_VBY||ey>=WV_VBY+WV_VY)return;
+  const cx0=Math.floor(ex/16),cz0=Math.floor(ez/16);
+  if(!WV_VOL||!WV_COCC||WV_VCX!==cx0||WV_VCZ!==cz0)wvRebuildVolume();
+  const R=wvBuildRays(W,H);
+  const V=WV_VOL, OCC=WV_COCC;
+  const ox=WV_VOX,oz=WV_VOZ;
+  const lx=ex-ox,ly=ey-WV_VBY,lz=ez-oz;
+  const ax=Math.floor(lx),ay=Math.floor(ly),az=Math.floor(lz);
+  if(ax<0||ax>=WV_VX||az<0||az>=WV_VZ||ay<0||ay>=WV_VY)return;
+  const VX=WV_VX,VS=WV_VS,viewDist=WV_VIEW,invView=1/viewDist;
+  const CS=16, CX=WV_VX>>4, CY=WV_VY>>4, CZ=WV_VZ>>4;
+  const dxs=R.dx,dys=R.dy,dzs=R.dz,suns=R.sun,rowR=R.rowR,rowG=R.rowG,rowB=R.rowB;
+  const GR=WV_GR,GG=WV_GG,GB=WV_GB,GF=WV_GF,GP=WV_GPAT;
+  const baseIdx=ay*VS+az*VX+ax;
+  let p=0;
+  for(let j=0;j<H;j++){
+    const skyR0=rowR[j],skyG0=rowG[j],skyB0=rowB[j];
+    for(let i=0;i<W;i++,p++){
+      const dx=dxs[p],dy=dys[p],dz=dzs[p];
+      let skyR=skyR0,skyG=skyG0,skyB=skyB0;
+      const gw=suns[p];
+      if(gw){skyR+=gw*150;skyG+=gw*135;skyB+=gw*80;}
+      let hitId=0,hitAxis=1,hitDir=1,hitT=0,hitBx=ax,hitBy=ay,hitBz=az;
+      const id0=V[baseIdx];
+      if(id0){hitId=id0;hitT=0.01;}
+      else{
+        const invx=dx!==0?1/dx:0,invy=dy!==0?1/dy:0,invz=dz!==0?1/dz:0;
+        const ftdx=dx!==0?Math.abs(invx):1e30;
+        const ftdy=dy!==0?Math.abs(invy):1e30;
+        const ftdz=dz!==0?Math.abs(invz):1e30;
+        const stepX=dx>=0?1:-1,stepY=dy>=0?1:-1,stepZ=dz>=0?1:-1;
+        const ix=stepX,iy=stepY*VS,iz=stepZ*VX;
+        let bx=ax,by=ay,bz=az,idx=baseIdx,t=0;
+        let cx=ax>>4,cy=ay>>4,cz=az>>4;
+        let bx0=cx*CS,bx1=bx0+15,by0=cy*CS,by1=by0+15,bz0=cz*CS,bz1=bz0+15;
+        let cellEmpty=!OCC[(cy*CZ+cz)*CX+cx];
+        let tmx=dx>0?(bx+1-lx)*ftdx:(dx<0?(lx-bx)*ftdx:1e30);
+        let tmy=dy>0?(by+1-ly)*ftdy:(dy<0?(ly-by)*ftdy:1e30);
+        let tmz=dz>0?(bz+1-lz)*ftdz:(dz<0?(lz-bz)*ftdz:1e30);
+        for(let st=0;st<160;st++){
+          if(cellEmpty){
+            const cxt=dx>0?((cx+1)*CS-lx)*ftdx:(dx<0?(lx-cx*CS)*ftdx:1e30);
+            const cyt=dy>0?((cy+1)*CS-ly)*ftdy:(dy<0?(ly-cy*CS)*ftdy:1e30);
+            const czt=dz>0?((cz+1)*CS-lz)*ftdz:(dz<0?(lz-cz*CS)*ftdz:1e30);
+            let ct,jax,jdir;
+            if(cxt<=cyt&&cxt<=czt){ct=cxt;jax=0;jdir=stepX;}
+            else if(cyt<=czt){ct=cyt;jax=1;jdir=stepY;}
+            else {ct=czt;jax=2;jdir=stepZ;}
+            if(ct>viewDist)break;
+            t=ct;
+            const jx=lx+dx*t,jy=ly+dy*t,jz=lz+dz*t;
+            bx=Math.floor(jx+dx*1e-6);by=Math.floor(jy+dy*1e-6);bz=Math.floor(jz+dz*1e-6);
+            if(bx<0||bx>=VX||bz<0||bz>=WV_VZ||by<0||by>=WV_VY)break;
+            idx=by*VS+bz*VX+bx;
+            hitAxis=jax;hitDir=jdir;
+            const idj=V[idx];
+            if(idj){hitId=idj;hitT=t;hitBx=bx;hitBy=by;hitBz=bz;break;}
+            cx=bx>>4;cy=by>>4;cz=bz>>4;
+            bx0=cx*CS;bx1=bx0+15;by0=cy*CS;by1=by0+15;bz0=cz*CS;bz1=bz0+15;
+            cellEmpty=!OCC[(cy*CZ+cz)*CX+cx];
+            tmx=dx>0?t+(bx+1-jx)*ftdx:(dx<0?t+(jx-bx)*ftdx:1e30);
+            tmy=dy>0?t+(by+1-jy)*ftdy:(dy<0?t+(jy-by)*ftdy:1e30);
+            tmz=dz>0?t+(bz+1-jz)*ftdz:(dz<0?t+(jz-bz)*ftdz:1e30);
+            continue;
+          }
+          let nt;
+          if(tmx<tmy&&tmx<tmz){nt=tmx;bx+=stepX;tmx+=ftdx;idx+=ix;hitAxis=0;hitDir=stepX;}
+          else if(tmy<tmz){nt=tmy;by+=stepY;tmy+=ftdy;idx+=iy;hitAxis=1;hitDir=stepY;}
+          else {nt=tmz;bz+=stepZ;tmz+=ftdz;idx+=iz;hitAxis=2;hitDir=stepZ;}
+          if(nt>viewDist)break;
+          if(by<0||by>=WV_VY)break;
+          if(bx<bx0||bx>bx1||bz<bz0||bz>bz1||by<by0||by>by1){
+            cx=bx>>4;cy=by>>4;cz=bz>>4;
+            bx0=cx*CS;bx1=bx0+15;by0=cy*CS;by1=by0+15;bz0=cz*CS;bz1=bz0+15;
+            cellEmpty=!OCC[(cy*CZ+cz)*CX+cx];
+          }
+          t=nt;
+          const id2=V[idx];
+          if(id2){hitId=id2;hitT=t;hitBx=bx;hitBy=by;hitBz=bz;break;}
+        }
+      }
+      let r=skyR,g=skyG,b=skyB;
+      if(hitId){
+        const fl=GF[hitId],pt=GP[hitId];
+        let sh=hitAxis===1?(hitDir<0?0.99:0.62):(hitAxis===0?0.82:0.9);
+        if(pt||fl===2){
+          const hx=lx+dx*hitT,hy=ly+dy*hitT,hz=lz+dz*hitT;
+          let pu,pv;
+          if(hitAxis===0){pu=hz-Math.floor(hz);pv=hy-Math.floor(hy);}
+          else if(hitAxis===1){pu=hx-Math.floor(hx);pv=hz-Math.floor(hz);}
+          else {pu=hx-Math.floor(hx);pv=hy-Math.floor(hy);}
+          if(pu>0.999)pu=0.999; if(pv>0.999)pv=0.999;
+          if(pt===1){
+            const tv=hitAxis===1?pu:pv,row=Math.floor(tv*8);
+            sh*=((row&3)===3)?0.85:(0.98+((row&1)?0.025:0));
+          }else if(pt===2){
+            const row=Math.floor(pv*8),uu=pu*4+((row&1)?0.5:0);
+            sh*=((row&3)===3||(uu-Math.floor(uu))<0.07)?0.85:0.99;
+          }else if(pt===3){
+            const hn=((hitBx*73856093)^(hitBy*19349663)^(hitBz*83492791))>>>0;
+            const pix=Math.floor(pu*8)*13+Math.floor(pv*8)*7;
+            sh*=0.88+(((hn^(pix*2654435761))>>>0)%97)/97*0.18;
+          }else if(fl===2){
+            sh*=0.94+(((Math.floor(pu*6)+Math.floor(pv*6))&1)?0.08:0);
+          }
+        }else{
+          const hn=((hitBx*73856093)^(hitBy*19349663)^(hitBz*83492791))>>>0;
+          sh*=0.94+(hn%97)/97*0.08;
+        }
+        if(fl===3)sh=Math.max(sh,1.02);
+        const ft=hitT*invView,fog=Math.min(0.7,ft*ft*0.65);
+        r=GR[hitId]*sh;g=GG[hitId]*sh;b=GB[hitId]*sh;
+        r=r*(1-fog)+skyR*fog;g=g*(1-fog)+skyG*fog;b=b*(1-fog)+skyB*fog;
+      }
+      const k=p*4;
+      px[k]=r<0?0:(r>255?255:r);
+      px[k+1]=g<0?0:(g>255?255:g);
+      px[k+2]=b<0?0:(b>255?255:b);
+      px[k+3]=255;
+    }
+  }
+  c.putImageData(img,0,0);
+  c.save();
+  c.lineWidth=1.5;c.strokeStyle='rgba(255,255,255,.85)';c.shadowColor='rgba(0,0,0,.6)';c.shadowBlur=2;
+  c.beginPath();c.moveTo(W/2-7,H/2);c.lineTo(W/2+7,H/2);c.moveTo(W/2,H/2-7);c.lineTo(W/2,H/2+7);c.stroke();
+  c.restore();
+}
+
+function wvLoop(ts){
+  if(!WV_OPEN)return;
+  const now=(typeof ts==='number'&&ts>0)?ts:wvPerf();
+  let dt=0.016;
+  if(WV_LAST){
+    const gap=now-WV_LAST;
+    if(gap>0&&gap<80)WV_GAP_MS=WV_GAP_MS?WV_GAP_MS*0.85+gap*0.15:gap;
+    dt=Math.min(0.05,Math.max(0.001,gap/1000));
+  }
+  WV_LAST=now;
+  let moved=false;
+  if(wvHasMoveKey()){wvMoveCamera(dt);moved=true;wvSetInputs();}
+  if(moved||WV_DIRTY){
+    const t0=wvPerf();
+    wvRender();
+    const ms=wvPerf()-t0;
+    WV_DRAW_MS=WV_DRAW_MS?WV_DRAW_MS*0.85+ms*0.15:ms;
+    WV_DIRTY=false; WV_FRAMES++;
+    if(WV_QL_HOLD>0)WV_QL_HOLD--;
+    if(WV_FRAMES>=45&&WV_QL_HOLD<=0){
+      WV_FRAMES=0;
+      const cost=Math.max(WV_DRAW_MS,WV_GAP_MS||0);
+      if(cost>40&&WV_QL>0){WV_QL--;wvApplyRes();WV_QL_HOLD=90;}
+      else if(WV_DRAW_MS&&WV_DRAW_MS<18&&(WV_GAP_MS||0)<32&&WV_QL<WV_RES.length-1){WV_QL++;wvApplyRes();WV_QL_HOLD=90;}
+    }
+  }
+  wvUpdateHUD(false);
+  if(moved)wvStream(false);
+  if(now-WV_SCAN_AT>350){WV_SCAN_AT=now;wvStream(false);}
+  WV_RAF=requestAnimationFrame(wvLoop);
+}
+function wvKeyDown(e){
+  if(!WV_OPEN||e.metaKey||e.altKey)return;
+  const tag=String(e.target&&e.target.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='textarea'||tag==='select')return;
+  if(!WV_CODES.has(e.code))return;
+  if(e.code==='Space'||e.code==='ArrowLeft'||e.code==='ArrowRight'||e.code==='ArrowUp'||e.code==='ArrowDown')e.preventDefault();
+  WV_KEYS[e.code]=true;
+}
+function wvKeyUp(e){
+  if(!WV_KEYS[e.code])return;
+  WV_KEYS[e.code]=false;
+}
+function wvPointerDown(e){
+  if(!WV_OPEN)return;
+  if(e.pointerType==='mouse'&&e.button!==0)return;
+  const cv=$('wvc'); if(!cv)return;
+  WV_DRAG={id:e.pointerId,x:e.clientX,y:e.clientY};
+  try{cv.setPointerCapture(e.pointerId);}catch(err){}
+  cv.classList.add('grab');
+  try{cv.focus({preventScroll:true});}catch(err){}
+  e.preventDefault();
+}
+function wvPointerMove(e){
+  if(!WV_DRAG||e.pointerId!==WV_DRAG.id)return;
+  const dx=e.clientX-WV_DRAG.x,dy=e.clientY-WV_DRAG.y;
+  WV_DRAG.x=e.clientX;WV_DRAG.y=e.clientY;
+  const sens=0.22*(e.pointerType==='touch'?1.15:1);
+  WV_YAW+=dx*sens;
+  WV_PITCH+=dy*sens;
+  if(WV_PITCH>89.9)WV_PITCH=89.9; if(WV_PITCH<-89.9)WV_PITCH=-89.9;
+  WV_DIRTY=true;
+}
+function wvPointerUp(e){
+  if(!WV_DRAG||e.pointerId!==WV_DRAG.id)return;
+  const cv=$('wvc'); if(cv){try{cv.releasePointerCapture(e.pointerId);}catch(err){} cv.classList.remove('grab');}
+  WV_DRAG=null;
+}
+function wvWheel(e){
+  if(!WV_OPEN)return;
+  e.preventDefault();
+  const opts=[4,12,32,96];
+  let i=opts.indexOf(Math.round(WV_SPEED));
+  if(i<0)i=1;
+  i=Math.max(0,Math.min(opts.length-1,i+(e.deltaY>0?-1:1)));
+  WV_SPEED=opts[i];
+  const s=$('wvspeed'); if(s)s.value=String(WV_SPEED);
+  WV_DIRTY=true; wvUpdateHUD(true);
+}
+function wvClose(){
+  WV_OPEN=false; WV_GEN++;
+  const m=$('wv'); if(m)m.classList.remove('on');
+  if(WV_RAF){cancelAnimationFrame(WV_RAF);WV_RAF=0;}
+  if(WV_PUMP){clearTimeout(WV_PUMP);WV_PUMP=0;}
+  WV_KEYS=Object.create(null); WV_DRAG=null;
+  const cv=$('wvc'); if(cv)cv.classList.remove('grab');
+  WV_CH=new Map(); WV_PEND=new Set(); WV_FAIL=new Map();
+  WV_VOL=null; WV_COCC=null; WV_IMG=null; WV_IMGW=0; WV_IMGH=0; WV_RAYS=null;
+  if(WV_RETURN&&WV_RETURN.isConnected&&WV_RETURN.focus){try{WV_RETURN.focus();}catch(e){}}
+}
+async function wvOpenPose(pose){
+  const m=$('wv'); if(!m)return;
+  if(WV_RAF){cancelAnimationFrame(WV_RAF);WV_RAF=0;}
+  if(WV_PUMP){clearTimeout(WV_PUMP);WV_PUMP=0;}
+  WV_OPEN=true; const my=++WV_GEN;
+  WV_RETURN=document.activeElement||null;
+  WV_META=null; WV_CH=new Map(); WV_PEND=new Set(); WV_FAIL=new Map();
+  WV_VOL=null; WV_COCC=null; WV_IMG=null; WV_IMGW=0; WV_IMGH=0; WV_RAYS=null;
+  WV_KEYS=Object.create(null); WV_DRAG=null;
+  WV_POS=[0.5,90,0.5]; WV_YAW=0; WV_PITCH=0;
+  WV_QL=1; WV_DRAW_MS=0; WV_GAP_MS=0; WV_FRAMES=0; WV_QL_HOLD=0; WV_LAST=0; WV_DIRTY=true;
+  WV_HUD_AT=0; WV_STREAM_AT=0; WV_SCAN_AT=0; WV_ERR_AT=0;
+  const ld=$('wvload'); if(ld){ld.style.display='flex';ld.textContent='正在读取世界信息…';}
+  if($('wvpos'))$('wvpos').textContent='';
+  if($('wvmeta'))$('wvmeta').textContent='';
+  const cv=$('wvc');
+  if(cv){const c=cv.getContext('2d'); if(c)c.clearRect(0,0,cv.width,cv.height);}
+  m.classList.add('on');
+  try{
+    const meta=await api('/api/worldmeta');
+    if(!WV_OPEN||my!==WV_GEN)return;
+    if(!meta||!Array.isArray(meta.dims)||!meta.dims.length)throw new Error('存档里没有可浏览的维度');
+    WV_META=meta;
+    const sel=$('wvdim');
+    if(sel)sel.innerHTML=meta.dims.map(d=>'<option value="'+esc(d.id)+'">'+esc(d.name||d.id)+'</option>').join('');
+    let startDim='',startPos=null,sy=0,sp=0;
+    if(pose&&Array.isArray(pose.pos)&&pose.pos.length>=3&&pose.pos.slice(0,3).every(Number.isFinite)){
+      startDim=wvNormDim(pose.dim||'minecraft:overworld');
+      if(Array.isArray(pose.eye)&&pose.eye.length>=3&&pose.eye.every(Number.isFinite))startPos=pose.eye.slice(0,3).map(Number);
+      else startPos=[+pose.pos[0],+pose.pos[1]+1.62,+pose.pos[2]];
+      if(Array.isArray(pose.rot)&&pose.rot.length>=2){sy=+pose.rot[0]||0;sp=+pose.rot[1]||0;}
+    }else if(meta.spawn&&[meta.spawn.x,meta.spawn.y,meta.spawn.z].every(v=>Number.isFinite(+v))){
+      startDim=wvNormDim(meta.spawn.dim||'minecraft:overworld');
+      startPos=[+meta.spawn.x+0.5,+meta.spawn.y+2.62,+meta.spawn.z+0.5];
+    }else{startDim=meta.dims[0].id; startPos=[0.5,90,0.5];}
+    if(!meta.dims.some(d=>d.id===startDim))startDim=meta.dims[0].id;
+    if(startPos&&startPos.length>=3)startPos[1]=Math.max(-63.5,Math.min(319.4,+startPos[1]||0));
+    WV_DIM=startDim; WV_POS=startPos; WV_YAW=sy; WV_PITCH=sp;
+    if(sel)sel.value=WV_DIM;
+    const spSel=$('wvspeed'); WV_SPEED=spSel?(parseFloat(spSel.value)||12):12;
+    wvSetInputs();
+    if(cv){const r=WV_RES[WV_QL]; if(cv.width!==r[0]||cv.height!==r[1]){cv.width=r[0];cv.height=r[1];}}
+    if(ld){ld.style.display='flex';ld.textContent='正在加载周围区块…';}
+    WV_LAST=0; WV_DIRTY=true;
+    wvUpdateHUD(true);
+    wvStream(true);
+    wvPumpSoon();
+    try{if(cv)cv.focus({preventScroll:true});}catch(e){}
+    WV_RAF=requestAnimationFrame(wvLoop);
+  }catch(e){
+    if(my!==WV_GEN)return;
+    const l2=$('wvload'); if(l2){l2.style.display='flex';l2.textContent='打不开世界浏览：'+String(e&&e.message||e).slice(0,120);}
+  }
+}
+function wvOpen(){wvOpenPose(null);}
+function wvFromPV(){
+  const pose=PV_DATA&&PV_DATA.pose?PV_DATA.pose:null;
+  if(!pose){toast('还没有读到玩家视角，稍等一下再试','err');return;}
+  const copy={pos:Array.isArray(pose.pos)?pose.pos.slice():[0,64,0],
+    eye:Array.isArray(pose.eye)?pose.eye.slice():null,
+    rot:Array.isArray(pose.rot)?pose.rot.slice():[0,0],
+    dim:pose.dim||'minecraft:overworld'};
+  try{pvClose();}catch(e){}
+  wvOpenPose(copy);
 }
 async function assist(a,n){
   const T={heal:'回血',feed:'喂饱',clear:'清状态效果',spawn:'拉回世界出生点',unlock:'解开登录锁定'};
@@ -4727,15 +5417,17 @@ function initModDrop(){
  d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('over');modUploadFiles([...e.dataTransfer.files]);});
 }
 /* ---------- 物品库状态与一键重建 ---------- */
-let assetTimer=0, assetBakAt=0, assetBakHTML='';
+let assetTimer=0, assetBakAt=0, assetBakHTML='', assetBakPending=false;
 async function loadAssetBackups(force){
  const box=$('assetbaks');if(!box)return;
- if(!force&&Date.now()-assetBakAt<60000){box.innerHTML=assetBakHTML;return;}
+ if(!force&&!assetBakPending&&Date.now()-assetBakAt<60000){box.innerHTML=assetBakHTML;return;}
  try{
   const r=await api('/api/assetbackups');
+  assetBakPending=!!r.pendingSizes;
   let h='';
   if(r.items&&r.items.length){
    h=`<p class="hint" style="margin:0">旧库备份 <b>${r.items.length}</b> 个 · 共 ${r.totalMB} MB`
+    +(r.pendingSizes?'（体积统计中…）':'')
     +(r.diskFreeGB>=0?' · 磁盘剩 '+r.diskFreeGB+' GB':'')
     +` <button class="b sm" onclick="cleanAssetBackups()">清理（保留最近 3 个）</button></p>`;
   }
@@ -5488,8 +6180,14 @@ async function openLog(){
   }
   box.querySelector('#chlogbody').scrollTop=0;
 }
-addEventListener('keydown',e=>{if(e.key==='Escape'){const pv=document.getElementById('pv');if(pv&&pv.classList.contains('on')){pvClose();return;}const p=document.getElementById('pick');if(p&&p.classList.contains('on')){pickClose();return;}const b=document.getElementById('chlog');if(b&&b.classList.contains('on'))b.classList.remove('on');}});
+addEventListener('keydown',e=>{if(e.key==='Escape'){const wv=document.getElementById('wv');if(wv&&wv.classList.contains('on')){wvClose();return;}const pv=document.getElementById('pv');if(pv&&pv.classList.contains('on')){pvClose();return;}const p=document.getElementById('pick');if(p&&p.classList.contains('on')){pickClose();return;}const b=document.getElementById('chlog');if(b&&b.classList.contains('on'))b.classList.remove('on');}});
 {const pvEl=document.getElementById('pv');if(pvEl)pvEl.addEventListener('click',e=>{if(e.target===pvEl)pvClose();});}
+{const wvEl=document.getElementById('wv');if(wvEl)wvEl.addEventListener('click',e=>{if(e.target===wvEl)wvClose();});
+ const wc=document.getElementById('wvc');
+ if(wc){wc.addEventListener('pointerdown',wvPointerDown);wc.addEventListener('pointermove',wvPointerMove);
+  wc.addEventListener('pointerup',wvPointerUp);wc.addEventListener('pointercancel',wvPointerUp);
+  wc.addEventListener('wheel',wvWheel,{passive:false});}
+ addEventListener('keydown',wvKeyDown);addEventListener('keyup',wvKeyUp);addEventListener('blur',wvClearKeys);}
 
 // ==================== 能点的地方都直接跳到对应页 ====================
 // 不去改每个模板，而是渲染完之后统一"打标"：文字以哪个入口词开头，就绑到那一页。

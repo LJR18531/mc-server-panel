@@ -25,6 +25,18 @@ function selfTestPort() {
 }
 const HOST = process.env.MC_SELFTEST_HOST || "127.0.0.1", PORT = selfTestPort(), ROOT = path.join(__dirname, '..');
 const VERBOSE = process.argv.includes('--verbose');
+// 本机是否有 java 进程：面板按设计在任何 java 在跑时拒绝改服务端目录 / 整包备份前会去 save-all，
+// 这两类夹具在游戏服或客户端开着时不可能按无服前提通过，应如实跳过而不是假红。
+function hasJavaProc() {
+  try {
+    if (process.platform === 'win32') {
+      const o = cp.execFileSync('tasklist', ['/FI', 'IMAGENAME eq java.exe', '/NH'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+      return /java\.exe/i.test(o);
+    }
+    const o = cp.execFileSync('pgrep', ['-x', 'java'], { encoding: 'utf8', timeout: 5000 });
+    return !!o.trim();
+  } catch (e) { return false; }
+}
 
 let pass = 0, fail = 0, skipped = 0;
 const results = [];
@@ -238,6 +250,14 @@ process.on('unhandledRejection', crash);
     ['/api/file?p=server.properties', r => !!jsonOf(r), '任意 JSON'],
     ['/api/notify', r => { const j = jsonOf(r); return j && has(j, 'events') && has(j, 'discord') && has(j, 'dingtalk') && has(j, 'feishu'); }, 'events + 各平台 url'],
     ['/api/security', r => { const j = jsonOf(r); return j && Array.isArray(j.checks); }, 'checks 数组'],
+    ['/api/assetbackups', r => { const j = jsonOf(r); return j && Array.isArray(j.items) && typeof j.pendingSizes === 'boolean'
+      && typeof j.totalMB === 'number' && typeof j.diskFreeGB === 'number' && typeof j.keep === 'number'
+      && j.items.every(x => typeof x.name === 'string' && typeof x.bytes === 'number' && typeof x.pending === 'boolean'); },
+      'items[]（bytes/pending）+ pendingSizes + totalMB/diskFreeGB/keep'],
+    ['/api/worldmeta', r => { const j = jsonOf(r); return j && Array.isArray(j.dims) && j.dims.length > 0
+      && j.dims.every(d => typeof d.id === 'string' && d.id.includes(':') && typeof d.name === 'string')
+      && j.spawn && typeof j.spawn.dim === 'string' && ['x', 'y', 'z'].every(k => typeof j.spawn[k] === 'number'); },
+      'dims[]（id/name）+ spawn（dim/x/y/z）'],
   ];
   const slow = [];
   // 游戏服停着的时候，走 RCON 的那几个端点本来就不可能有内容 —— 把它们判成失败会让启动自检
@@ -274,6 +294,34 @@ process.on('unhandledRejection', crash);
     else if (!good && NEEDSRV.has(p) && !who0.serverFound) skip(gname, '这台机器还没指向任何服务端目录（新装第一步），这条没有内容可验');
     else ok(gname, good, r.status + ' · 要 ' + want + (r.error || ''));
     if (r.ms > 900) slow.push(p + ' ' + r.ms + 'ms');
+  }
+
+  // ---- 世界实时浏览接口 + 粗占用网格渲染静态检查 ----
+  try {
+    const wm = jsonOf(await req({ path: '/api/worldmeta', headers: A })) || {};
+    const sp = wm.spawn || {};
+    const dim = String(sp.dim || 'minecraft:overworld');
+    const cx = Math.floor(Number(sp.x || 0) / 16), cz = Math.floor(Number(sp.z || 0) / 16);
+    const wr = await req({ path: '/api/worldchunk?dim=' + encodeURIComponent(dim) + '&cx=' + cx + '&cz=' + cz, headers: A });
+    const wj = jsonOf(wr);
+    ok('GET /api/worldchunk 出生点区块可按需读取',
+      wr.status === 200 && wj && (wj.found === false || (wj.found === true && wj.dim === dim && wj.cx === cx && wj.cz === cz
+        && Number.isFinite(wj.base) && Array.isArray(wj.pal) && Array.isArray(wj.secs)
+        && wj.secs.every(s => !s || ((Number.isFinite(s.y) && (s.u || typeof s.d === 'string'))))
+        && wj.pal.length > 0)),
+      wr.status + ' · found=' + (wj && wj.found) + ' · ' + dim + ' ' + cx + ',' + cz + ' · secs=' + ((wj && wj.secs && wj.secs.length) || 0));
+    const br = await req({ path: '/api/worldchunk?dim=bad&cx=x&cz=y', headers: A });
+    ok('GET /api/worldchunk 非法维度/坐标返回 400', br.status === 400, 'HTTP ' + br.status);
+    const nr = await req({ path: '/api/worldchunk?dim=' + encodeURIComponent('minecraft:no_such_dim') + '&cx=0&cz=0', headers: A });
+    ok('GET /api/worldchunk 不存在的维度返回 404', nr.status === 404, 'HTTP ' + nr.status);
+    const ps = page.text;
+    ok('世界浏览渲染使用 16 格对齐的粗占用网格 + 空块跳跃 + 自适应分辨率',
+      /const WV_RES=\[\[240,135\],\[320,180\],\[400,225\],\[480,270\],\[640,360\]\]/.test(ps)
+      && /WV_COCC=new Uint8Array\(\(WV_VX>>4\)\*\(WV_VZ>>4\)\*\(WV_VY>>4\)\)/.test(ps)
+      && /const CS=16, CX=WV_VX>>4, CY=WV_VY>>4, CZ=WV_VZ>>4/.test(ps)
+      && /if\(cellEmpty\)\{/.test(ps) && /WV_QL_HOLD/.test(ps) && /wvUpdateHUD\(false\)/.test(ps));
+  } catch (e) {
+    ok('世界实时浏览接口自检未抛错', false, String((e && e.message) || e));
   }
 
   // ---- 通知推送（3.18.0 新功能；3.20.0 起回显打码 + 遮罩保留 + SMTP 真发）----
@@ -5590,6 +5638,8 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       env: { status: 'skip', why: '同上：第二实例没跑起来' } };
   }
   if (sub.status === 'skip') skip('临时第二实例真改一次目录（验"写进去的键 = 下次启动读的键"）', sub.why);
+  else if (sub.status === 'fail' && hasJavaProc() && /改指 服乙=409/.test(sub.why))
+    skip('临时第二实例真改一次目录（验"写进去的键 = 下次启动读的键"）', '本机有 java 进程（游戏服/客户端在跑），面板按设计 409 拒改服务端目录，停掉 java 后才能验');
   else ok('临时第二实例真改一次目录（验"写进去的键 = 下次启动读的键"）', sub.status === 'ok', sub.why);
   if (sub.cp.status === 'skip') skip('多目录键逐个查在不在：两个都在就说"2 个都在"，掺一个假的只点那一个的名', sub.cp.why);
   else ok('多目录键逐个查在不在：两个都在就说"2 个都在"，掺一个假的只点那一个的名',
@@ -5833,6 +5883,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
   // 真造一个四世界服（含 DIM-1 套娃、config、备份目录里的假世界），真打一次包，再列包里的顶层目录
   let mw = { status: 'skip', why: '没跑' };
   try {
+    if (hasJavaProc()) { mw = { status: 'skip', why: '本机有 java 进程（游戏服/客户端在跑），临时夹具的整包备份会按设计尝试 save-all 并依赖 RCON，无法验停服打包' }; throw { mwSkip: true }; }
     const T3 = fs.mkdtempSync(path.join(os.tmpdir(), 'mcworlds-'));
     const TOK3 = crypto.randomBytes(16).toString('hex');
     const P3 = 19000 + (process.pid % 400);
@@ -5915,7 +5966,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         ' ｜解出 ' + tops.length + ' 个' + (xErr ? ' ｜' + xErr.slice(0, 60) : '')
     };
     try { fs.rmSync(T3, { recursive: true, force: true }); } catch (e) {}
-  } catch (e) { mw = { status: 'skip', why: '夹具跑不起来：' + e.message }; }
+  } catch (e) { if (!(e && e.mwSkip)) mw = { status: 'skip', why: '夹具跑不起来：' + e.message }; }
   if (mw.status === 'skip') skip('五世界夹具真打一次包（含外挂世界；DIM/备份目录不许混进来，排除与外挂都要真生效）', mw.why);
   else ok('五世界夹具真打一次包（含外挂世界；DIM/备份目录不许混进来，排除与外挂都要真生效）', mw.status === 'ok', mw.why);
   ok('备份页会报"这台服有几个世界、每个包里装了哪些"',
