@@ -3,6 +3,10 @@
 当前版本：0.9beta
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+[![Gitee Star](https://gitee.com/LJR666ILE/mc-server-panel/badge/star.svg?theme=dark)](https://gitee.com/LJR666ILE/mc-server-panel)
+[![Gitee Fork](https://gitee.com/LJR666ILE/mc-server-panel/badge/fork.svg?theme=dark)](https://gitee.com/LJR666ILE/mc-server-panel)
+
+GitHub：https://github.com/LJR18531/mc-server-panel ｜ Gitee：https://gitee.com/LJR666ILE/mc-server-panel
 
 给 Minecraft 服务端用的本地管理面板：**零 npm 依赖**；可以装 Node 跑源码，也可以用下面的免安装包直接双击。
 状态总览、实时日志、聊天审计、在线玩家批量操作、第一人称方块视角渲染（实时位置/真实贴图/水玻璃树叶透视/太阳光晕/AO/水面反射/慢帧自动降档/0.1 秒同步/可限 60 FPS 平滑渲染）、世界实时浏览（方块贴图渲染/自由飞行/传送/切维度/4 格占用网格加速，可限 60 FPS 与实时帧率显示，区块流式本地渲染）、背包/末影箱（带物品贴图与中文名）、物品发放、
