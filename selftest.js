@@ -4691,8 +4691,10 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       await new Promise(r => setTimeout(r, 20));
       ok('恢复演练在第一次 await 之前就占忙锁：并发第二次请求立刻返回 busy，不会两个都穿过检查、撞同名临时目录互相删；预检早退后忙锁也会在 finally 里释放',
         busyDuring && !!r2 && r2.busy === true && !!r1 && /解包前读清单失败/.test(String(r1.error || '')) && cx12d.DRILL_BUSY === false &&
+          Array.isArray(cx12d.DRILL_LAST.failed) && cx12d.DRILL_LAST.failed.includes('world-test.tar.gz') &&
+          cx12d.DRILL_LAST.ok === false && !(Array.isArray(cx12d.DRILL_LAST.verified) && cx12d.DRILL_LAST.verified.includes('world-test.tar.gz')) &&
           !fs.readdirSync(tmp12d).some(f => f.startsWith('_drill-')),
-        JSON.stringify({ busyDuring, r2: r2 && r2.busy, r1: r1 && r1.error, busyAfter: cx12d.DRILL_BUSY }));
+        JSON.stringify({ busyDuring, r2: r2 && r2.busy, r1: r1 && r1.error, busyAfter: cx12d.DRILL_BUSY, failed: cx12d.DRILL_LAST.failed }));
     } catch (e) { ok('恢复演练在第一次 await 之前就占忙锁：并发第二次请求立刻返回 busy，不会两个都穿过检查、撞同名临时目录互相删；预检早退后忙锁也会在 finally 里释放', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
     try { fs.rmSync(tmp12d, { recursive: true, force: true }); } catch (e) {}
   }
@@ -7649,8 +7651,11 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     page.text.includes('onclick="trimBackups()"') && page.text.includes('function trimBackups(') &&
     page.text.includes("post('/api/backups/trim'") && page.text.includes('value="trimbackups"') &&
     page.text.includes("trimbackups:'清理超限备份'") && page.text.includes('function jobPresetLabel(') &&
-    page.text.includes('清理超限备份（未锁定只留最近 '),
-    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数、启动/备份失败保护、超限清理');
+    page.text.includes('清理超限备份（未锁定只留最近 ') &&
+    page.text.includes('DRILL_LAST_UI=null') && page.text.includes('保护 / 演练') &&
+    page.text.includes('这份备份已真解包演练通过') && page.text.includes("演练失败 '+drillBad") &&
+    page.text.includes("if (typeof renderBack === 'function' && BACK_R) renderBack();"),
+    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数、启动/备份失败保护、超限清理与演练状态');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

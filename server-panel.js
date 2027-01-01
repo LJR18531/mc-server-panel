@@ -3140,13 +3140,11 @@ async function runJob(j) {
           const dr = await drillRestore(f);
           if (dr.busy) break;                 // 有人（网页上）正跑着演练：这轮让路，下轮再来 —— busy 不是包坏，记档就是冤枉它
           if (dr.error) {
-            (DRILL_LAST.failed = DRILL_LAST.failed || []).push(f);
+            // drillRestore 内部已经把失败包记进 DRILL_LAST.failed（并移出 verified），这里不要再重复 push。
             err += ' / 演练 ' + f + ' 失败：' + (dr.error || dr.busy);
             continue;
           }
-          (DRILL_LAST.verified = DRILL_LAST.verified || []).push(f);
         }
-        saveDrill();
       }
     } catch (e) { err += ' / 轮询演练异常：' + e.message; }
   }
@@ -3964,6 +3962,23 @@ async function drillRestore(file) {
   DRILL_BUSY = true;
   let tmp = '';
   const t0 = Date.now();
+  // 每次真解包演练（不管是手动点还是定时任务 verifyall）都把结果记进 verified/failed：
+  // 手动演练通过后不再被 verifyall 重复验，失败包也不会被当成没过期；同一包只保留一种结果。
+  const record = (ok, text) => {
+    if (ok) {
+      const v = (DRILL_LAST.verified = DRILL_LAST.verified || []).slice();
+      if (!v.includes(file)) v.push(file);
+      DRILL_LAST.verified = v;
+      if (Array.isArray(DRILL_LAST.failed)) DRILL_LAST.failed = DRILL_LAST.failed.filter(x => x !== file);
+    } else {
+      const f = (DRILL_LAST.failed = DRILL_LAST.failed || []).slice();
+      if (!f.includes(file)) f.push(file);
+      DRILL_LAST.failed = f;
+      if (Array.isArray(DRILL_LAST.verified)) DRILL_LAST.verified = DRILL_LAST.verified.filter(x => x !== file);
+    }
+    DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok, text });
+    saveDrill();
+  };
   try {
     // 解包前先看条目：备份目录里如果被人塞进一个带 ../ 或绝对路径的 tar，直接解到临时目录
     // 就能把文件写到面板目录外面。演练只需要"能解开"，没理由给这种包任何机会。
@@ -3971,23 +3986,22 @@ async function drillRestore(file) {
       const TARBIN0 = fs.existsSync(TAR_EXE) ? TAR_EXE : 'tar';
       const ls = await execFileP(TARBIN0, ['-tzf', zip], { encoding: 'utf8', maxBuffer: 4e7, timeout: 120000 });
       if (ls.err) {
-        DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false, text: '解包前读清单失败：' + (ls.err.message || ls.err) });
-        saveDrill();
-        return { error: DRILL_LAST.text };
+        const msg = '解包前读清单失败：' + (ls.err.message || ls.err);
+        record(false, msg);
+        return { error: msg };
       }
       const unsafe = String(ls.out || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
         .filter(n => path.isAbsolute(n) || /^[A-Za-z]:[\\/]/.test(n) || n.split(/[\\/]/).includes('..'));
       if (unsafe.length) {
-        DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false,
-          text: '备份包里有不安全路径（' + unsafe.slice(0, 3).join('、') + '），拒绝解包' });
-        saveDrill();
-        return { error: DRILL_LAST.text };
+        const msg = '备份包里有不安全路径（' + unsafe.slice(0, 3).join('、') + '），拒绝解包';
+        record(false, msg);
+        return { error: msg };
       }
     }
     tmp = path.join(ROOT, '_drill-' + Date.now());
     fs.mkdirSync(tmp, { recursive: true });
     const ex = await execFileP(fs.existsSync(TAR_EXE) ? TAR_EXE : 'tar', ['-xzf', zip, '-C', tmp], { timeout: 300000 });
-    if (ex.err) { DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok: false, text: '解包失败：' + ex.err.message }); saveDrill(); return { error: DRILL_LAST.text }; }
+    if (ex.err) { const msg = '解包失败：' + ex.err.message; record(false, msg); return { error: msg }; }
     // 解出来的结构有两种，都得认：
     // ① 现在打的包是"每个世界一个顶层目录"（world/、world_nether/…，因为按父目录分组 -C）；
     // ② 老包（以前那个 .bat）是 server\world\...。写死任一种都会让另一种"演练失败"，
@@ -4000,8 +4014,11 @@ async function drillRestore(file) {
       if (es.some(e => e.isFile() && e.name === 'level.dat')) { foundWorlds.push(d); return; }   // 是_world_就不往里钻（DIM/region 不算独立世界）
       for (const e of es) if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'DIM-1' && e.name !== 'DIM1') scan(path.join(d, e.name), depth + 1);
     })(tmp, 0);
-    if (!foundWorlds.length) return { error: '解出来的目录里没有任何含 level.dat 的世界目录 —— 打包结构和预期不符，演练中止',
-      dirs: (() => { try { return fs.readdirSync(tmp); } catch (e) { return []; } })() };
+    if (!foundWorlds.length) {
+      const msg = '解出来的目录里没有任何含 level.dat 的世界目录 —— 打包结构和预期不符，演练中止';
+      record(false, msg);
+      return { error: msg, dirs: (() => { try { return fs.readdirSync(tmp); } catch (e) { return []; } })() };
+    }
     const wd = foundWorlds[0];
     const lvl = path.join(wd, 'level.dat');
     let info = null, lvlErr = '';
@@ -4032,7 +4049,7 @@ async function drillRestore(file) {
       : file + ' 演练失败：' + (lvlErr || '没找到区块文件');
     // **合并**而不是整体替换：verifyall 轮询时靠 DRILL_LAST.verified/failed 记"哪些包验过"，
     // 整体替换会把上一包记的档蒸发掉（真跑闸门抓过：failed=[world-2] 在下一包替换后变 []）。
-    DRILL_LAST = Object.assign({}, DRILL_LAST, { at: Date.now(), ok, text }); saveDrill();
+    record(ok, text);
     audit('panel', '恢复演练：' + text);
     // 失败也要带 error：verifyall 判 dr.error 才把它记进 failed —— 内部判失败、返回值却没 error 的话，
     // 轮询会把坏包当成验证通过（那等于给坏备份盖合格章）。
