@@ -7682,9 +7682,40 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       'id="backtop"', 'Alt+R', 'const changed=CURTAB!==k;', "de.style.scrollBehavior='auto';window.scrollTo(0,0)",
       'class="b sm drill-row-btn"', 'onclick="drillB(', 'async function drillB(pick)', 'loadDrill(true)',
       'const PALREC_KEY=', 'function palRemember(', 'function palAll(', '最近使用 ', '清理超限备份（先预览再确认）', '对备份做恢复演练（真解包）',
-      "e.altKey&&!e.ctrlKey&&!e.metaKey&&(e.key==='r'||e.key==='R')"].every(s => page.text.includes(s));
-    ok('操作体验增强：命令面板多关键词与最近使用、全局刷新/Alt+R、换页回顶与回到顶部、备份逐行演练接线完整',
+      "e.altKey&&!e.ctrlKey&&!e.metaKey&&(e.key==='r'||e.key==='R')",
+      "$('lq').addEventListener('input',()=>{clearTimeout(LQ_DEB);LQ_DEB=setTimeout(liveReset,350);});"].every(s => page.text.includes(s));
+    ok('操作体验增强：命令面板多关键词与最近使用、全局刷新/Alt+R、换页回顶与回到顶部、实时日志输入即筛选、备份逐行演练接线完整',
       pxOk && wiring, pxDetail + ' wiring=' + wiring);
+  }
+
+  {
+    let bfOk = false, bfDetail = '';
+    try {
+      const vmx = require('vm');
+      const controls = { bkq: { value: '' }, bklockonly: { checked: false }, bkd: { value: 'all' } };
+      const cx = vmx.createContext({ $: id => controls[id], BACK_ZIPS: [
+        { file: 'world-a.tar.gz', locked: true, note: 'before update' },
+        { file: 'world-b.tar.gz', locked: false, note: '' },
+        { file: 'world-c.tar.gz', locked: false, note: '每日' },
+        { file: 'world-d.tar.gz', locked: false, note: '' }],
+        DRILL_LAST_UI: { verified: ['world-a.tar.gz'], failed: ['world-b.tar.gz'] } });
+      vmx.runInContext(grab5(page.text, 'backFiltered'), cx);
+      const all = cx.backFiltered().map(z => z.file);
+      controls.bkd.value = 'verified'; const v = cx.backFiltered().map(z => z.file);
+      controls.bkd.value = 'failed'; const f = cx.backFiltered().map(z => z.file);
+      controls.bkd.value = 'none'; const n = cx.backFiltered().map(z => z.file);
+      controls.bkd.value = 'all'; controls.bklockonly.checked = true; const l = cx.backFiltered().map(z => z.file);
+      controls.bklockonly.checked = false; controls.bkq.value = '每日'; const q = cx.backFiltered().map(z => z.file);
+      bfOk = all.length === 4 && v.join() === 'world-a.tar.gz' && f.join() === 'world-b.tar.gz' &&
+        n.join() === 'world-c.tar.gz,world-d.tar.gz' && l.join() === 'world-a.tar.gz' && q.join() === 'world-c.tar.gz';
+      bfDetail = 'all=' + all.length + ' 已演练=' + v.join('/') + ' 失败=' + f.join('/') + ' 未演练=' + n.join('/') +
+        ' 锁定=' + l.join('/') + ' 关键词=' + q.join('/');
+    } catch (e) { bfDetail = '抛错 ' + e.message; }
+    const bfWire = ['id="bkd"', 'onchange="renderBackTable()"', 'onclick="clearBackFilter()"', 'function backFilterRestore()',
+      'function backFilterSave()', 'function clearBackFilter()', 'const BKQ_KEY=', 'backFilterRestore();', '未演练 ',
+      '只看演练失败', '只看未演练'].every(s => page.text.includes(s));
+    ok('备份筛选增强：按演练状态筛选（全部/已演练/失败/未演练）、与锁定/关键词组合、清除筛选并记住筛选条件',
+      bfOk && bfWire, bfDetail + ' wire=' + bfWire);
   }
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',

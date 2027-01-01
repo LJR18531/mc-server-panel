@@ -1564,6 +1564,8 @@ body.lowfx #wvbox{background-color:var(--surface)}
    <button class="b" onclick="trimBackups()" title="按当前保留策略立即删掉超出份数的最旧未锁定 tar.gz；锁定备份不占名额、不会删除">清理超限备份</button>
    <input id="bkq" placeholder="筛选文件名或备注…" style="width:220px" oninput="renderBackTable()">
    <label class="hint" style="margin:0"><input type="checkbox" id="bklockonly" onchange="renderBackTable()" style="vertical-align:-2px"> 只看锁定</label>
+   <select id="bkd" onchange="renderBackTable()" title="按恢复演练状态筛选备份"><option value="all">演练：全部</option><option value="verified">只看已演练</option><option value="failed">只看演练失败</option><option value="none">只看未演练</option></select>
+   <button class="b sm" onclick="clearBackFilter()" title="清空名称搜索、只看锁定和演练状态筛选">清除筛选</button>
    <span class="hint" id="bksmeta"></span></div><div id="bks" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg> 备份能不能真恢复出来（逐份拆开看内容）</h2>
   <div class="row"><select id="vfSel" style="min-width:280px"><option value="">选一份 tar.gz…</option></select>
@@ -5161,7 +5163,27 @@ async function bk(k,el){
  if(r.error)toast('没触发：'+String(r.error).slice(0,60),'err');
  else{toast(r.warn?'已触发，但有警告：'+String(r.warn).slice(0,80):'已触发',r.warn?'warn':'ok');setTimeout(loadBack,k==='zip'?45000:5000);}}catch(e){toast(e.message,'err');} finally{if(el)busyBtn(el,null,false);}}
 let BACK_ZIPS=[], BACK_R=null, DRILL_LAST_UI=null;
-async function loadBack(){try{const r=await api('/api/backups');BACK_R=r;BACK_ZIPS=r.zips||[];
+const BKQ_KEY='mcpanel_backfilter_v1';
+let BACK_FILTER_READY=false;
+function backFilterRestore(){
+ if(BACK_FILTER_READY)return; BACK_FILTER_READY=true;
+ try{
+  const o=JSON.parse(localStorage.getItem(BKQ_KEY)||'null'); if(!o||typeof o!=='object')return;
+  if($('bkq'))$('bkq').value=String(o.q||'');
+  if($('bklockonly'))$('bklockonly').checked=!!o.lock;
+  if($('bkd'))$('bkd').value=['all','verified','failed','none'].includes(o.d)?o.d:'all';
+ }catch(e){}
+}
+function backFilterSave(){
+ try{localStorage.setItem(BKQ_KEY,JSON.stringify({q:String(($('bkq')||{}).value||''),lock:!!(($('bklockonly')||{}).checked),d:String(($('bkd')||{}).value||'all')}));}catch(e){}
+}
+function clearBackFilter(){
+ if($('bkq'))$('bkq').value='';
+ if($('bklockonly'))$('bklockonly').checked=false;
+ if($('bkd'))$('bkd').value='all';
+ backFilterSave();renderBackTable();
+}
+async function loadBack(){try{const r=await api('/api/backups');BACK_R=r;BACK_ZIPS=r.zips||[];backFilterRestore();
  if(r.lastZip){$('bkout').style.display='block';$('bkout').innerHTML=hl(r.lastZip);}
  const sel=$('vfSel');
  if(sel)sel.innerHTML='<option value="">选一份 tar.gz…</option>'+r.zips.map(z=>`<option value="${esc(z.file)}">${z.locked?'[锁定] ':''}${esc(z.file)}（${(z.size/1048576).toFixed(0)} MB，${ago(z.mtime)}）</option>`).join('');
@@ -5170,8 +5192,13 @@ async function loadBack(){try{const r=await api('/api/backups');BACK_R=r;BACK_ZI
 function backFiltered(){
  const q=String(($('bkq')||{}).value||'').trim().toLowerCase();
  const lockOnly=!!(($('bklockonly')||{}).checked);
+ const dk=String(($('bkd')||{}).value||'all');
+ const d=DRILL_LAST_UI||{}, dv=new Set(Array.isArray(d.verified)?d.verified:[]), df=new Set(Array.isArray(d.failed)?d.failed:[]);
  return BACK_ZIPS.filter(z=>{
   if(lockOnly&&!z.locked)return false;
+  if(dk==='verified'&&!dv.has(z.file))return false;
+  if(dk==='failed'&&!df.has(z.file))return false;
+  if(dk==='none'&&(dv.has(z.file)||df.has(z.file)))return false;
   if(!q)return true;
   return (String(z.file)+' '+String(z.note||'')).toLowerCase().includes(q);
  });
@@ -5179,7 +5206,8 @@ function backFiltered(){
 function renderBackTable(){
  const r=BACK_R;if(!r)return;
  const table=$('bktbl');if(!table)return;
- const filtering=!!(String(($('bkq')||{}).value||'').trim()||(($('bklockonly')||{}).checked));
+ backFilterSave();
+ const filtering=!!(String(($('bkq')||{}).value||'').trim()||(($('bklockonly')||{}).checked)||String(($('bkd')||{}).value||'all')!=='all');
  const list=backFiltered();
  if($('bksmeta'))$('bksmeta').textContent=filtering?('筛选后 '+list.length+' / '+BACK_ZIPS.length+' 份'):(BACK_ZIPS.length+' 份 tar.gz');
  const _d=DRILL_LAST_UI||{}, _dv=new Set(Array.isArray(_d.verified)?_d.verified:[]), _df=new Set(Array.isArray(_d.failed)?_d.failed:[]);
@@ -5201,8 +5229,9 @@ function renderBack(){
  const totalMB=BACK_ZIPS.reduce((t,z)=>t+(+z.size||0),0)/1048576;
  const _d=DRILL_LAST_UI||{}, _dv=new Set(Array.isArray(_d.verified)?_d.verified:[]), _df=new Set(Array.isArray(_d.failed)?_d.failed:[]);
  const drillOk=BACK_ZIPS.filter(z=>_dv.has(z.file)).length, drillBad=BACK_ZIPS.filter(z=>_df.has(z.file)).length;
+ const drillNone=BACK_ZIPS.length-drillOk-drillBad;
  $('bks').innerHTML=`<div class="grid"><div class="kv"><span>FastBack 快照</span><b>${r.snapshots.length} / ${(repos.length||1)*6}</b></div>
- <div class="kv"><span>tar.gz 备份</span><b>${r.zips.length} 份 · ${totalMB.toFixed(1)} MB${lockN?' · 锁定 '+lockN:''}${drillOk?' · 已演练 '+drillOk:''}${drillBad?' · <span style="color:var(--err)">演练失败 '+drillBad+'</span>':''}</b></div>
+ <div class="kv"><span>tar.gz 备份</span><b>${r.zips.length} 份 · ${totalMB.toFixed(1)} MB${lockN?' · 锁定 '+lockN:''}${drillOk?' · 已演练 '+drillOk:''}${drillBad?' · <span style="color:var(--err)">演练失败 '+drillBad+'</span>':''}${drillNone?' · 未演练 '+drillNone:''}</b></div>
  <div class="kv"><span>面板认到的世界</span><b class="clamp2" title="${esc(wds.map(w=>w.label+(w.primary?'（主）':'')).join('、')||'一个都没找到')}">${wds.length?esc(wds.map(w=>w.label+(w.primary?'（主）':'')).join('、')):'<span style="color:var(--warn)">'+ico('warn')+'</span>一个都没找到'}</b></div>
  <div class="kv"><span>git 可执行</span><b style="font-size:var(--fs-1)">${r.git?esc(r.git)+(r.gitVer?'（'+esc(r.gitVer)+'）':''):'<span style="color:var(--err)">'+ico('error')+' 找不到 —— 快照和清理都做不了</span>'}</b></div>
  <div class="kv"><span>自动快照间隔</span><b>${esc((r.fastback||{})['fastback.autoback-wait']||'?')} 分钟</b></div>
@@ -7400,6 +7429,8 @@ $('livebox').addEventListener('scroll',()=>{
   const b=$('livebox');LIVE.follow=b.scrollTop+b.clientHeight>=b.scrollHeight-8;
 });
 $('lq').addEventListener('keydown',e=>{if(e.key==='Enter')liveReset();});
+let LQ_DEB=0;
+$('lq').addEventListener('input',()=>{clearTimeout(LQ_DEB);LQ_DEB=setTimeout(liveReset,350);});
 $('lsize').addEventListener('change',()=>{LIVE.rowH=0;liveTrim();});
 $('lnoise').addEventListener('change',()=>liveReset());
 const LV=new Set(['INFO','WARN','ERROR','DEBUG']);
