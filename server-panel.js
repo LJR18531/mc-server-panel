@@ -12277,13 +12277,22 @@ WantedBy=multi-user.target
       }
       if (!cfgWritable()) return send(400, { error: '配置文件写不动（只读盘或权限不够）。可以手动编辑：' + CONFIG_F });
       try { savePanelCfgFile(set, del); } catch (e) { return send(500, { error: '写配置失败：' + e.message }); }
-      CFG.startCommand = set.startCommand || process.env.MC_PANEL_START || '';
-      CFG.javaXmx = set.javaXmx || process.env.MC_PANEL_XMX || '4G';
-      if (CFG.file) { CFG.file.startCommand = set.startCommand || ''; CFG.file.javaXmx = set.javaXmx || ''; }
-      audit('panel', '启动设置已改：startCommand=' + (set.startCommand || '（自动识别）') + ' javaXmx=' + (set.javaXmx || '4G'));
+      // 支持只提交其中一项：没带的那一项必须沿用当前值，不能用空串/环境变量回退把内存配置改坏。
+      if (hasStart) {
+        CFG.startCommand = set.startCommand || process.env.MC_PANEL_START || '';
+        if (CFG.file) CFG.file.startCommand = set.startCommand || '';
+      }
+      if (hasXmx) {
+        CFG.javaXmx = set.javaXmx || process.env.MC_PANEL_XMX || '4G';
+        if (CFG.file) CFG.file.javaXmx = set.javaXmx || '';
+      }
+      const changed = [];
+      if (hasStart) changed.push('startCommand=' + (set.startCommand || '（自动识别）'));
+      if (hasXmx) changed.push('javaXmx=' + (set.javaXmx || '4G'));
+      audit('panel', '启动设置已改：' + changed.join(' '));
       let note = '已保存并立即生效，不用重启面板。';
-      if (!set.startCommand && process.env.MC_PANEL_START) note = '已清空 startCommand，当前回退到环境变量 MC_PANEL_START。';
-      else if (!set.javaXmx && process.env.MC_PANEL_XMX) note = '已清空 javaXmx，当前回退到环境变量 MC_PANEL_XMX。';
+      if (hasStart && !set.startCommand && process.env.MC_PANEL_START) note = '已清空 startCommand，当前回退到环境变量 MC_PANEL_START。';
+      else if (hasXmx && !set.javaXmx && process.env.MC_PANEL_XMX) note = '已清空 javaXmx，当前回退到环境变量 MC_PANEL_XMX。';
       return send(200, Object.assign({ ok: true, note }, launchState()));
     }
     if (u.pathname === '/api/retention') {

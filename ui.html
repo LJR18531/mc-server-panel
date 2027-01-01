@@ -5109,7 +5109,7 @@ function applyRetention(r){
 async function loadRetention(){
  try{const r=await api('/api/retention');applyRetention(r);
   if($('retnote'))$('retnote').textContent=r.writable?'':'★配置文件写不动（只读或权限不够），只能手动编辑 panel.config.json';}
- catch(e){if($('retnote'))$('retnote').textContent='读不到保留策略：'+e.message;}
+ catch(e){RETENTION=null;if($('retnote'))$('retnote').textContent='读不到保留策略：'+e.message;}
 }
 async function saveRetention(){
  if(!RETENTION)return toast('还没读到当前保留策略，先点「刷新」重试','err');
@@ -5135,7 +5135,7 @@ async function loadBack(){try{const r=await api('/api/backups');BACK_R=r;BACK_ZI
  const sel=$('vfSel');
  if(sel)sel.innerHTML='<option value="">选一份 tar.gz…</option>'+r.zips.map(z=>`<option value="${esc(z.file)}">${z.locked?'[锁定] ':''}${esc(z.file)}（${(z.size/1048576).toFixed(0)} MB，${ago(z.mtime)}）</option>`).join('');
  renderBack();
- }catch(e){$('bks').textContent=e.message;const _tb=$('bktbl');if(_tb)_tb.innerHTML='';if($('bksmeta'))$('bksmeta').textContent='';}}
+ }catch(e){BACK_R=null;BACK_ZIPS=[];const _tb=$('bktbl');if(_tb)_tb.innerHTML='';if($('bksmeta'))$('bksmeta').textContent='';if($('vfSel'))$('vfSel').innerHTML='<option value="">选一份 tar.gz…</option>';$('bks').textContent=e.message;}}
 function backFiltered(){
  const q=String(($('bkq')||{}).value||'').trim().toLowerCase();
  const lockOnly=!!(($('bklockonly')||{}).checked);
@@ -5190,14 +5190,16 @@ async function delBackup(file){
 }
 async function setBackLock(file, locked){
   if(!locked && !confirm('确定取消锁定 '+file+' 吗？\n取消后它会重新参加自动清理，超过保留份数时可能被删掉。')) return;
-  try{await post('/api/backups/protect',{file,locked}); toast(locked?'已锁定，自动清理会跳过这份备份':'已取消锁定','ok'); await loadBack();}catch(e){toast(e.message,'err');}
+  try{await post('/api/backups/protect',{file,locked}); toast(locked?'已锁定，自动清理会跳过这份备份':'已取消锁定','ok'); await loadBack();}
+  catch(e){toast(e.message,'err');await loadBack();}
 }
 async function setBackNote(file){
   const z=BACK_ZIPS.find(x=>x.file===file);
   const v=prompt('给 '+file+' 写一条备注（最多 120 字，留空=清除备注）：', z&&z.note||'');
   if(v===null) return;
   if(v.trim().length>120){toast('备注最多 120 个字','err');return;}
-  try{await post('/api/backups/protect',{file,note:v}); toast('备份备注已保存','ok'); await loadBack();}catch(e){toast(e.message,'err');}
+  try{await post('/api/backups/protect',{file,note:v}); toast('备份备注已保存','ok'); await loadBack();}
+  catch(e){toast(e.message,'err');await loadBack();}
 }
 async function dlBackup(f){
   toast('正在取 '+f+'，几十 MB 要等几秒');
@@ -5282,11 +5284,15 @@ async function loadLaunchCfg(){
     if($('launchnote'))$('launchnote').textContent=r.writable?'':'★配置文件写不动（只读或权限不够），只能手动编辑 panel.config.json';
     paintLaunchPlan(r);
   }catch(e){
-    if($('launchnote'))$('launchnote').textContent='读不到启动设置：'+e.message;
+    LAUNCH_CFG=null;
+    if($('lcmd'))$('lcmd').value='';
+    if($('lxmx'))$('lxmx').value='';
+    if($('launchnote'))$('launchnote').textContent='读不到启动设置：'+e.message+'（先点「重新检测」）';
     if($('launchplan'))$('launchplan').textContent='';
   }
 }
 async function saveLaunchCfg(){
+  if(!LAUNCH_CFG)return toast('还没读到启动设置，先点「重新检测」','err');
   const body={startCommand:($('lcmd')||{}).value||'',javaXmx:($('lxmx')||{}).value||''};
   if($('launchnote'))$('launchnote').textContent='保存中…';
   try{

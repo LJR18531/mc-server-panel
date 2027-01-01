@@ -7350,12 +7350,17 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       const badN = await req({ method: 'POST', path: '/api/launch-config', headers: A }, { startCommand: 'java -jar a.jar\necho x' });
       const badE = await req({ method: 'POST', path: '/api/launch-config', headers: A }, {});
       const badT = await req({ method: 'POST', path: '/api/launch-config', headers: A }, { startCommand: 123 });
+      const lcSeg = src.slice(src.indexOf("u.pathname === '/api/launch-config'"), src.indexOf("u.pathname === '/api/retention'"));
+      const partialOk = /if \(hasStart\) \{\s*CFG\.startCommand =/.test(lcSeg) &&
+        /if \(hasXmx\) \{\s*CFG\.javaXmx =/.test(lcSeg) &&
+        /if \(hasStart && !set\.startCommand && process\.env\.MC_PANEL_START\)/.test(lcSeg) &&
+        /if \(hasXmx && !set\.javaXmx && process\.env\.MC_PANEL_XMX\)/.test(lcSeg);
       lOk = lc.status === 200 && typeof lj.startCommand === 'string' && typeof lj.javaXmx === 'string' &&
         has(lj, 'plan') && (lj.plan === null || typeof lj.plan.display === 'string') &&
         badX.status === 400 && /javaXmx/.test(String((jsonOf(badX) || {}).error || '')) &&
-        badN.status === 400 && badT.status === 400 && badE.status === 400;
+        badN.status === 400 && badT.status === 400 && badE.status === 400 && partialOk;
       lDetail = 'GET=' + lc.status + ' plan=' + (lj.plan ? lj.plan.label : 'null') + ' 坏Xmx=' + badX.status +
-        ' 换行=' + badN.status + ' 数字=' + badT.status + ' 空=' + badE.status;
+        ' 换行=' + badN.status + ' 数字=' + badT.status + ' 空=' + badE.status + ' 部分更新护栏=' + partialOk;
     } catch (e) { lDetail = '抛错 ' + e.message; }
     ok('启动设置接口：GET 回当前启动方式与识别到的计划；非法 javaXmx / 含换行 / 非字符串 startCommand / 空请求都 400 不写盘', lOk, lDetail);
   }
@@ -7586,8 +7591,12 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     page.text.includes('back:()=>{loadRetention();loadBack();') &&
     page.text.includes('jobs:()=>{loadJobsUI();loadRetention();}') &&
     page.text.includes("document.querySelector('#jact option[value=\"cleanlogs\"]')") &&
-    page.text.includes("if(typeof renderGuide==='function')try{renderGuide();}catch(e){}"),
-    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数');
+    page.text.includes("if(typeof renderGuide==='function')try{renderGuide();}catch(e){}") &&
+    page.text.includes("if(!LAUNCH_CFG)return toast('还没读到启动设置") &&
+    page.text.includes('LAUNCH_CFG=null;') &&
+    page.text.includes('BACK_R=null;BACK_ZIPS=[];') &&
+    page.text.includes("catch(e){toast(e.message,'err');await loadBack();}"),
+    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数、启动/备份失败保护');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');
