@@ -3308,7 +3308,7 @@ process.on('unhandledRejection', crash);
     '关服维护时 RCON 不可达是正常状态，把它算进 err 就是半夜的假警报');
   // verifyall：老包也要有人验。每个包一生验一次（verified 记档；坏包进 failed 不再重试），一轮限 2 个别拖成通宵。
   ok('定时任务能轮询演练没验过的旧包（verified/failed 记档 + 一轮最多 2 个）',
-    /'none', 'backup', 'restart', 'drill', 'verifyall', 'cleanlogs'\]/.test(src) &&
+    /'none', 'backup', 'restart', 'drill', 'verifyall', 'cleanlogs', 'trimbackups'\]/.test(src) &&
       /DRILL_LAST\.verified/.test(src) && /DRILL_LAST\.failed = DRILL_LAST\.failed \|\| \[\]/.test(src) &&
       /let budget = 2/.test(src) &&
       /value="verifyall"\>轮询演练还没验过的旧备份/.test(page.text) &&
@@ -7328,7 +7328,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       fs.writeFileSync(path.join(dir, files[1] + '.json'), JSON.stringify({ locked: true }));
       fs.writeFileSync(path.join(dir, files[4] + '.json'), JSON.stringify({ note: '周目结束' }));
       const cx = { fs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
-      vm.runInContext(grab(src, 'backupKeepN') + '\n' + grab(src, 'zipBackupMeta') + '\n' + grab(src, 'trimOldZips') + '\n' + grab(src, 'zipBackups'), vm.createContext(cx));
+      vm.runInContext(grab(src, 'backupKeepN') + '\n' + grab(src, 'zipBackupMeta') + '\n' + grab(src, 'zipTrimPlan') + '\n' + grab(src, 'trimOldZips') + '\n' + grab(src, 'zipBackups'), vm.createContext(cx));
       const dropped = cx.trimOldZips();
       const kept = (name, i) => fs.existsSync(path.join(dir, name[i]));
       const zips = cx.zipBackups();
@@ -7453,7 +7453,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       }
       fs.writeFileSync(path.join(dir, files[0] + '.json'), JSON.stringify({ locked: true, note: '保底', worlds: [{ label: 'world1' }] }));
       const cx = { fs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, CFG: { backupKeep: 2 }, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
-      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('trimOldZips') + '\n' + grab('zipBackups'), vm.createContext(cx));
+      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('zipTrimPlan') + '\n' + grab('trimOldZips') + '\n' + grab('zipBackups'), vm.createContext(cx));
       const dropped = cx.trimOldZips();
       const zips = cx.zipBackups();
       const kept = i => fs.existsSync(path.join(dir, files[i]));
@@ -7466,6 +7466,39 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
     } catch (e) { kDetail = '抛错 ' + e.message; }
     ok('保留策略 backupKeep 生效：未锁定只留最近 2 份，锁定的仍不删不占名额，随包清单仍读得出世界', kOk, kDetail);
+  }
+  {
+    let tpOk = false, tpDetail = '';
+    try {
+      const vm = require('vm');
+      const grab = name => {
+        const i = src.indexOf('function ' + name + '(');
+        if (i < 0) throw new Error('找不到 ' + name);
+        let d = 0, j = src.indexOf('{', i);
+        for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) return src.slice(i, k + 1); } }
+        throw new Error(name + ' 没闭合');
+      };
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-trimplan-'));
+      const files = [];
+      for (let i = 1; i <= 6; i++) {
+        const f = 'world-2026040' + i + '-000000.tar.gz';
+        files.push(f); fs.writeFileSync(path.join(dir, f), 'x' + i);
+      }
+      fs.writeFileSync(path.join(dir, files[0] + '.json'), JSON.stringify({ locked: true }));
+      const cx = { fs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, CFG: { backupKeep: 2 }, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
+      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('zipTrimPlan'), vm.createContext(cx));
+      const plan = cx.zipTrimPlan();
+      const cxEmpty = { fs, path, BACKUP_DIR: path.join(dir, 'missing-dir'), ZIP_KEEP: 6, CFG: { backupKeep: 2 } };
+      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('zipTrimPlan'), vm.createContext(cxEmpty));
+      const empty = cxEmpty.zipTrimPlan();
+      tpOk = plan.keep === 2 && plan.total === 6 && plan.locked === 1 && plan.unlocked === 5 &&
+        plan.files.join(',') === files.slice(1, 4).join(',') && !plan.files.includes(files[0]) &&
+        empty.keep === 2 && empty.total === 0 && empty.locked === 0 && empty.unlocked === 0 && empty.files.length === 0 &&
+        /else if \(j\.act === 'trimbackups'\)/.test(src) && /trimOldZips\(\)/.test(src.slice(src.indexOf("j.act === 'trimbackups'"), src.indexOf("j.lastError = err")));
+      tpDetail = '计划删=' + plan.files.length + ' 锁定=' + plan.locked + ' 未锁=' + plan.unlocked + ' 缺目录=' + empty.files.length;
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    } catch (e) { tpDetail = '抛错 ' + e.message; }
+    ok('清理超限备份预览：zipTrimPlan 只点名未锁定的最旧超限包、锁定包不占名额、缺目录安全，并有定时任务分支', tpOk, tpDetail);
   }
   {
     let scOk = false, scDetail = '';
@@ -7495,7 +7528,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         }
       };
       const cx = { fs: wfs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, CFG: { backupKeep: 2 }, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
-      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('trimOldZips') + '\n' + grab('zipBackups'), vm.createContext(cx));
+      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('zipTrimPlan') + '\n' + grab('trimOldZips') + '\n' + grab('zipBackups'), vm.createContext(cx));
       const dropped = cx.trimOldZips();
       const kept0 = fs.existsSync(path.join(dir, files[0])), keptMeta = fs.existsSync(path.join(dir, files[0] + '.json'));
       scOk = dropped === 1 && kept0 && keptMeta && !fs.existsSync(path.join(dir, files[1])) &&
@@ -7578,6 +7611,23 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     } catch (e) { dDetail = '抛错 ' + e.message; }
     ok('备份删除接口护栏：非法文件名 400、不存在 404、未带 confirm:true 不删（备份仍在）、打包/演练中拒绝删除', dOk, dDetail);
   }
+  {
+    let ptOk = false, ptDetail = '';
+    try {
+      const pv = await req({ method: 'POST', path: '/api/backups/trim', headers: A }, {});
+      const pj = jsonOf(pv) || {};
+      const rt = jsonOf(await req({ path: '/api/retention', headers: A })) || {};
+      const seg = src.slice(src.indexOf("u.pathname === '/api/backups/trim'"), src.indexOf("u.pathname === '/api/download'"));
+      ptOk = pv.status === 200 && pj.dryRun === true && pj.keep === rt.backupKeep && Array.isArray(pj.files) &&
+        pj.willRemove === pj.files.length && Number.isInteger(pj.locked) && Number.isInteger(pj.unlocked) &&
+        pj.total === pj.locked + pj.unlocked && pj.unlocked >= pj.files.length &&
+        /b\.confirm !== true/.test(seg) && /ZIP_BUSY/.test(seg) && /DRILL_BUSY/.test(seg) &&
+        /trimOldZips\(\)/.test(seg) && /memoClear\('zip'\)/.test(seg);
+      ptDetail = '预览=' + pv.status + ' keep=' + pj.keep + '/' + rt.backupKeep + ' 将删=' + pj.willRemove +
+        ' 锁定=' + pj.locked + ' 未锁=' + pj.unlocked;
+    } catch (e) { ptDetail = '抛错 ' + e.message; }
+    ok('清理超限备份接口：不带 confirm 只回预览不删包，keep 跟随保留策略且数量自洽，删除仍受打包/演练忙锁保护', ptOk, ptDetail);
+  }
   ok('本轮新增界面接线完整：保留策略卡片、备份筛选与删除按钮、任务模板动态份数',
     ['id="bkkeep"', 'id="lgkeep"', 'onclick="saveRetention()"', 'onclick="loadRetention()"', "api('/api/retention')",
       'id="bkq"', 'id="bklockonly"', 'oninput="renderBackTable()"', 'onchange="renderBackTable()"',
@@ -7595,8 +7645,12 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     page.text.includes("if(!LAUNCH_CFG)return toast('还没读到启动设置") &&
     page.text.includes('LAUNCH_CFG=null;') &&
     page.text.includes('BACK_R=null;BACK_ZIPS=[];') &&
-    page.text.includes("catch(e){toast(e.message,'err');await loadBack();}"),
-    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数、启动/备份失败保护');
+    page.text.includes("catch(e){toast(e.message,'err');await loadBack();}") &&
+    page.text.includes('onclick="trimBackups()"') && page.text.includes('function trimBackups(') &&
+    page.text.includes("post('/api/backups/trim'") && page.text.includes('value="trimbackups"') &&
+    page.text.includes("trimbackups:'清理超限备份'") && page.text.includes('function jobPresetLabel(') &&
+    page.text.includes('清理超限备份（未锁定只留最近 '),
+    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数、启动/备份失败保护、超限清理');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

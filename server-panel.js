@@ -3157,6 +3157,16 @@ async function runJob(j) {
       else if (cr.failed) err += ' / 清理旧日志有删不掉的：' + cr.failed.slice(0, 120);
     } catch (e) { err += ' / 清理旧日志异常：' + (e.message || e); }
   }
+  else if (j.act === 'trimbackups') {
+    try {
+      const plan = zipTrimPlan();
+      const dropped = trimOldZips();
+      memoClear('zip');
+      if (dropped) audit('panel', '[定时任务] ' + j.name + ' 清理超限未锁定备份 ' + dropped + ' 份（保留策略 ' + plan.keep + ' 份）');
+      const left = plan.files.filter(f => { try { return fs.existsSync(path.join(BACKUP_DIR, f)); } catch (e) { return false; } });
+      if (left.length) err += ' / 清理超限备份：还剩 ' + left.length + ' 份没删掉（可能被占用，下次再试）';
+    } catch (e) { err += ' / 清理超限备份异常：' + (e.message || e); }
+  }
   j.lastError = err;
   // 每次执行的短记录（最多 10 条）：出问题时能看出"是只有这次错，还是连着错了几轮"。
   // 只存时间/耗时/结果，不存指令原文 —— 指令已经在任务本身里，重复存只会把 jobs.json 撑大。
@@ -3218,8 +3228,8 @@ function newJob(o) {
   // 额外动作过去认不出来就悄悄落成 none：脚本发 act:'bakcup'（打错一个字母）会建出一条"看起来建成了"
   // 但永远不备份的任务 —— 和上一轮修掉的「kind 被猜成 daily」是同一个洞的另一半。不猜，直接拒。
   const rawAct = String(o.act == null ? 'none' : o.act);
-  if (!['none', 'backup', 'restart', 'drill', 'verifyall', 'cleanlogs'].includes(rawAct)) {
-    const e = new Error('额外动作只能是 none / backup / restart / drill / verifyall / cleanlogs（现在是「' + rawAct.slice(0, 24) + '」）—— '
+  if (!['none', 'backup', 'restart', 'drill', 'verifyall', 'cleanlogs', 'trimbackups'].includes(rawAct)) {
+    const e = new Error('额外动作只能是 none / backup / restart / drill / verifyall / cleanlogs / trimbackups（现在是「' + rawAct.slice(0, 24) + '」）—— '
       + '认不出来我不会把它当成 none 收下，那样等于建出一条少了动作的任务还回你 200'); e.badRequest = true; throw e;
   }
   const j = {
@@ -4589,16 +4599,21 @@ function zipBackupMeta(file) {
     return (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
   } catch (e) { return {}; }
 }
-function trimOldZips() {
+function zipTrimPlan() {
+  const keep = backupKeepN();
   let list = [];
-  try { list = fs.readdirSync(BACKUP_DIR).filter(f => /^world-\d{8}-\d{6}\.tar\.gz$/.test(f)).sort(); } catch (e) { return 0; }
+  try { list = fs.readdirSync(BACKUP_DIR).filter(f => /^world-\d{8}-\d{6}\.tar\.gz$/.test(f)).sort(); } catch (e) { return { keep, total: 0, locked: 0, unlocked: 0, files: [] }; }
   // 只认这一种文件名形状：备份目录里手工放的东西、别的工具做的包一律不碰。
   // 带 locked:true 的备份是用户点名保护的：不占"未锁定保留最近 N 份"的名额，自动清理永远跳过它。
   // N 来自保留策略 backupKeep（默认 6，可在「备份」页修改）。
   const unlocked = list.filter(f => !zipBackupMeta(f).locked);
-  const keep = backupKeepN();
+  return { keep, total: list.length, locked: list.length - unlocked.length, unlocked: unlocked.length,
+    files: unlocked.slice(0, Math.max(0, unlocked.length - keep)) };
+}
+function trimOldZips() {
+  const plan = zipTrimPlan();
   let n = 0;
-  for (const f of unlocked.slice(0, Math.max(0, unlocked.length - keep))) {
+  for (const f of plan.files) {
     let gone = false;
     try { fs.unlinkSync(path.join(BACKUP_DIR, f)); gone = true; n++; }
     catch (e) { if (e && e.code === 'ENOENT') gone = true; }
@@ -8829,7 +8844,7 @@ function assetLimited(ip) {
   arr.push(now);
   return false;
 }
-const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/backups/protect': 30, '/api/backups/delete': 30, '/api/retention': 30, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/notes': 40, '/api/notes/import': 10, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
+const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/backups/protect': 30, '/api/backups/delete': 30, '/api/backups/trim': 30, '/api/retention': 30, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/notes': 40, '/api/notes/import': 10, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
   '/api/servers': 20, '/api/setup/rcon': 5, '/api/setup/scan': 10, '/api/rcon/plugin': 3, '/api/runtime': 20, '/api/realip/enable': 5, '/api/realip/mod': 3,
   '/api/modmarket/stage': 6, '/api/modmarket/key': 10, '/api/crash/analyze': 30, '/api/mod/updates/apply': 4,
   '/api/pq/create': 3, '/api/pq/unlock': 6, '/api/pq/lock': 20, '/api/pq/rotate-token': 3, '/api/pq/backup/encrypt': 4,
@@ -12845,6 +12860,29 @@ WantedBy=multi-user.target
       memoClear('zip');
       audit('panel', '删除整包备份 ' + f + (sideWarn ? '（' + sideWarn.slice(0, 100) + '）' : ''));
       return send(200, { ok: true, file: f, note: '已删除备份 ' + f + (sideWarn ? '（' + sideWarn + '）' : '') });
+    }
+    if (u.pathname === '/api/backups/trim' && req.method === 'POST') {
+      const b = await readBody(req);
+      const plan = zipTrimPlan();
+      if (b.confirm !== true) return send(200, { dryRun: true, keep: plan.keep, total: plan.total, locked: plan.locked,
+        unlocked: plan.unlocked, willRemove: plan.files.length, files: plan.files,
+        note: plan.files.length
+          ? '会删掉 ' + plan.files.length + ' 份最旧的未锁定 tar.gz（保留最新 ' + plan.keep + ' 份；锁定 ' + plan.locked + ' 份不占名额、永远不删）'
+          : '没有超出保留策略的未锁定旧备份（当前保留 ' + plan.keep + ' 份，锁定 ' + plan.locked + ' 份）' });
+      if (ZIP_BUSY) return send(409, { error: '正在打包整包备份，等这一轮结束再清理' });
+      if (DRILL_BUSY) return send(409, { error: '正在做恢复演练，等它结束再清理（演练正在读备份包）' });
+      if (!plan.files.length) return send(200, { ok: true, removed: 0, files: [], failed: 0, remaining: [],
+        keep: plan.keep, locked: plan.locked, unlocked: plan.unlocked,
+        note: '没有超出保留策略的未锁定旧备份，这次一个都没删' });
+      const removed = trimOldZips();
+      memoClear('zip');
+      const left = plan.files.filter(f => { try { return fs.existsSync(path.join(BACKUP_DIR, f)); } catch (e) { return false; } });
+      try { audit(left.length ? 'warn' : 'panel', '清理超限未锁定备份：计划 ' + plan.files.length + '，删除 ' + removed + '，剩余 ' + left.length + '（保留策略 ' + plan.keep + ' 份）'); } catch (e) {}
+      return send(200, { ok: true, removed, files: plan.files.filter(f => !left.includes(f)), failed: left.length, remaining: left,
+        keep: plan.keep, locked: plan.locked, unlocked: plan.unlocked,
+        note: left.length
+          ? '已删掉 ' + removed + ' 份，还有 ' + left.length + ' 份没删掉（可能被占用，稍后重试）'
+          : '已清理 ' + removed + ' 份超出保留策略的未锁定旧备份（保留最新 ' + plan.keep + ' 份）' });
     }
     // 把文件拉到自己电脑上（异地存一份才真防误删；日志/崩溃报告则是为了出门也能看）。
     // 三个目录各自一套文件名白名单，绝不允许越出所在目录。

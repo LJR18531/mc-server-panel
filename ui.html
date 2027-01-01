@@ -1554,6 +1554,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
    <span class="hint" id="retnote"></span></div>
   <p class="hint">保存后立即生效，不用重启面板。调小上限不会立刻删除已有旧备份，下一次打包或清理时才按新上限回收；锁定的备份永远不删、也不占未锁定名额。FastBack 快照仍按每个世界固定保留 6 份。留空保存 = 恢复默认（备份 <span class="bkkeepn">6</span> 份 / 日志 <span class="lgkeepn">5</span> 份）。</p></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-folder"></use></svg> 现有备份</h2><div class="row"><button class="b" onclick="loadBack()">刷新</button>
+   <button class="b" onclick="trimBackups()" title="按当前保留策略立即删掉超出份数的最旧未锁定 tar.gz；锁定备份不占名额、不会删除">清理超限备份</button>
    <input id="bkq" placeholder="筛选文件名或备注…" style="width:220px" oninput="renderBackTable()">
    <label class="hint" style="margin:0"><input type="checkbox" id="bklockonly" onchange="renderBackTable()" style="vertical-align:-2px"> 只看锁定</label>
    <span class="hint" id="bksmeta"></span></div><div id="bks" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
@@ -1599,6 +1600,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
     <select id="jact"><option value="none">只做上面的指令</option><option value="backup">整包备份（多世界 tar.gz + FastBack 快照）</option>
       <option value="drill">做完后自动演练最新备份</option><option value="verifyall">轮询演练还没验过的旧备份</option>
       <option value="cleanlogs">清理旧日志（保留最近 5 份）</option>
+   <option value="trimbackups">清理超限备份（未锁定超出保留份数）</option>
       <option value="restart">再重启服务器</option></select>
     <label class="hint" style="margin:0"><input type="checkbox" id="jen" checked style="vertical-align:-2px"> 启用</label>
     <span class="hint" style="margin:0">时间按面板所在机器的本地时区；远程打开且时区不同请留意</span></div>
@@ -5102,6 +5104,8 @@ function applyRetention(r){
  document.querySelectorAll('.lgkeepn').forEach(el=>el.textContent=String(LOG_KEEP_UI));
  const opt=document.querySelector('#jact option[value="cleanlogs"]');
  if(opt)opt.textContent='清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）';
+ const opt2=document.querySelector('#jact option[value="trimbackups"]');
+ if(opt2)opt2.textContent='清理超限备份（未锁定只留最近 '+BACK_KEEP_UI+' 份）';
  if(typeof paintJobPresets==='function')paintJobPresets();
  // 引导卡里也写着当前备份保留份数，策略改了以后要把已经渲染出来的文案一起刷新。
  if(typeof renderGuide==='function')try{renderGuide();}catch(e){}
@@ -5187,6 +5191,16 @@ async function delBackup(file){
  if(!confirm('永久删除备份 '+file+' ？\n\n只删这个 tar.gz 和它的备注/清单，删了找不回来；当前世界不受影响。\n如果这是锁定的备份，请先解锁再删。'))return;
  try{const r=await post('/api/backups/delete',{file,confirm:true});toast(r.note||'已删除备份','ok');await loadBack();}
  catch(e){toast(e.message,'err');await loadBack();}
+}
+async function trimBackups(){
+ let p;
+ try{p=await post('/api/backups/trim',{});}catch(e){return toast(e.message,'err');}
+ if(!p.dryRun)return toast('没拿到清理预览，已取消','err');
+ if(!p.willRemove)return toast(p.note||'没有超出保留策略的未锁定旧备份','ok');
+ if(!confirm('清理超限备份？\n\n按当前保留策略只保留最新 '+(p.keep||'?')+' 份未锁定的 tar.gz；锁定的 '+(p.locked||0)+' 份不占名额、不会删除。\n\n要永久删掉 '+p.willRemove+' 份最旧的未锁定备份：\n'+(p.files||[]).map(f=>'  · '+f).join('\n')+'\n\n连同备注/清单一起删除，找不回来。确认执行？'))return;
+ try{const r=await post('/api/backups/trim',{confirm:true});
+  toast(r.note||('已清理 '+(r.removed||0)+' 份'),r.failed?'warn':'ok'); await loadBack();
+ }catch(e){toast(e.message,'err');await loadBack();}
 }
 async function setBackLock(file, locked){
   if(!locked && !confirm('确定取消锁定 '+file+' 吗？\n取消后它会重新参加自动清理，超过保留份数时可能被删掉。')) return;
@@ -7741,7 +7755,7 @@ async function loadInv(){
 // ==================== 定时任务 ====================
 let JOBS=[], JOBS_LOADED=false;
 const JKIND={daily:'每天',weekly:'每周',interval:'间隔',once:'一次性'};
-const JACT={none:'',backup:'整包备份',drill:'备份演练',verifyall:'轮询演练',restart:'重启服务器',cleanlogs:'清理旧日志'};
+const JACT={none:'',backup:'整包备份',drill:'备份演练',verifyall:'轮询演练',restart:'重启服务器',cleanlogs:'清理旧日志',trimbackups:'清理超限备份'};
 const WDNAME=['一','二','三','四','五','六','日'];
 function jwhen(j){
   if(j.kind==='daily')return '每天 '+j.at;
@@ -7882,12 +7896,18 @@ const JOBPRESET=[
   ['每晚清理掉落物',['say 30 秒后清理地上的掉落物','kill @e[type=item]'],'none'],
   ['每天 05:10 备份演练（真解包最新 tar.gz）',[],'drill'],
   ['每周一 05:30 轮询演练旧备份（每个包一生验一次）',[],'verifyall'],
-  ['每天 05:20 清理旧日志（保留最近 5 份）',[],'cleanlogs']
+  ['每天 05:20 清理旧日志（保留最近 5 份）',[],'cleanlogs'],
+  ['每天 05:25 清理超限备份（未锁定只留最近 6 份）',[],'trimbackups']
 ];
+function jobPresetLabel(p){
+  if(p[2]==='cleanlogs')return '每天 05:20 清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）';
+  if(p[2]==='trimbackups')return '每天 05:25 清理超限备份（未锁定只留最近 '+BACK_KEEP_UI+' 份）';
+  return p[0];
+}
 function paintJobPresets(){
  const box=$('jobpreset'); if(!box) return;
  box.innerHTML=JOBPRESET.map((p,i)=>{
-  const label=p[2]==='cleanlogs'?('每天 05:20 清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）'):p[0];
+  const label=jobPresetLabel(p);
   return `<button class="b sm" onclick="fillJob(JOBPRESET[${i}])">${esc(label)}</button>`;
  }).join('');
 }
@@ -7895,14 +7915,14 @@ function fillJob(p){
   // 套模板 = 新建一条，不能继承"正在修改 A"的 dataset.id，否则点模板再保存会把 A 悄悄改成模板内容。
   $('jname').dataset.id='';
   $('jobformttl').textContent='新建定时任务（已套用常用模板）';
-  $('jname').value=p[2]==='cleanlogs'?('每天 05:20 清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）'):p[0];$('jcmds').value=p[1].join('\n');$('jact').value=p[2];
+  $('jname').value=jobPresetLabel(p);$('jcmds').value=p[1].join('\n');$('jact').value=p[2];
   $('jweekday').value='1';
   if(p[0].startsWith('每小时')){$('jkind').value='interval';$('jevery').value=60;}
   else if(p[0].startsWith('每 ')){$('jkind').value='interval';$('jevery').value=30;}
   else if(/^每周/.test(p[0])){$('jkind').value='weekly';}
   else $('jkind').value='daily';
   if(p[0].match(/04:30/))$('jat').value='04:30';if(p[0].match(/05:00/))$('jat').value='05:00';
-  if(p[0].match(/05:10/))$('jat').value='05:10';if(p[0].match(/05:20/))$('jat').value='05:20';if(p[0].match(/05:30/))$('jat').value='05:30';
+  if(p[0].match(/05:10/))$('jat').value='05:10';if(p[0].match(/05:20/))$('jat').value='05:20';if(p[0].match(/05:25/))$('jat').value='05:25';if(p[0].match(/05:30/))$('jat').value='05:30';
   if(p[0].match(/每晚/))$('jat').value='23:30';
   jkindChanged();
 }
