@@ -834,6 +834,11 @@ nav button.pinned{font-weight:600}
 .cx-e.err .cx-o{color:var(--err)}
 .cx-e.warn .cx-o{color:var(--warn)}
 /* 指令行：提示符 + 输入框 + 执行键合成一根条，聚焦时整根条亮起品牌色光环（输入框自己不再画框） */
+/* 指令行的候选浮层要挂在指令行下面：包一层 relative，浮层复用喊话那套 .tkm，不另造一套视觉 */
+.cx-wrap{position:relative}
+/* .tkm 默认 min-width:100% 是给 190px 的私聊输入框用的；指令行横跨整卡，直接继承会撑满一整行。
+   这里把候选浮层收成一个合适的宽度：放得下「指令 + 一句中文说明」，又不至于铺满整卡。 */
+#cxc{min-width:280px;max-width:480px}
 .cx-bar{display:flex;align-items:center;gap:var(--sp-2);margin-top:var(--sp-3);
   background:var(--surface);border:1px solid var(--line2);border-radius:var(--r-field);padding:0 var(--sp-2) 0 var(--sp-3);
   transition:border-color var(--t) var(--ease),box-shadow var(--t) var(--ease)}
@@ -858,6 +863,9 @@ nav button.pinned{font-weight:600}
  cursor:pointer;font-size:var(--fs-1);color:var(--txt);white-space:nowrap}
 .tkm .tko:hover,.tkm .tko.sel{background:var(--acc-soft)}
 .tkm .tko .tkmeta{color:var(--ok);font-size:var(--fs-1)}
+/* 指令补全的候选行：左边指令（等宽），右边一句中文说明；破坏性指令用字重强调，不另加颜色 */
+.tkm .tko .tkn{flex:none;font-family:var(--mono)}
+.tkm .tko .tkd{color:var(--dim);font-size:var(--fs-1);min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tkm .tke{padding:6px 8px;color:var(--faint);font-size:var(--fs-1);line-height:var(--lh-1)}
 /* 命令宏：一行一个，名称 + 指令预览 + 执行/填入/删除 */
 .macrow{display:flex;gap:var(--sp-3);align-items:center;padding:var(--sp-2) var(--sp-3);border:1px solid var(--line);
@@ -1157,10 +1165,11 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
     <button class="b sm" onclick="conCopy()"><svg class="ic" aria-hidden="true"><use href="#i-copy"></use></svg> 复制回文</button>
     <button class="b sm" onclick="conClear()">清屏</button></span></h2>
   <div class="cx-term" id="cxlog"></div>
-  <div class="cx-bar"><span class="cx-ps">&gt;</span>
-   <input id="cin" placeholder="服务器指令，例如 list / say 上线 / weather clear" autocomplete="off" spellcheck="false">
+  <div class="cx-wrap"><div class="cx-bar"><span class="cx-ps">&gt;</span>
+   <input id="cin" placeholder="服务器指令，例如 list / say 上线 / weather clear" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="cxc" aria-expanded="false">
    <button class="b go" id="crun" onclick="runCmd()">执行</button></div>
-  <p class="hint">按 Enter 直接执行，↑↓ 键翻历史，回文一条条留在上面那屏里（右上角可以整屏复制或清屏）。每一次执行都会记进「安全」页的审计日志。</p>
+   <div id="cxc" class="tkm" role="listbox" aria-label="指令候选" style="display:none"></div></div>
+  <p class="hint">按 Enter 直接执行，<b>Tab 补全</b>（指令名 / 子命令 / 在线玩家名），↑↓ 键翻历史或挑候选，Esc 关掉候选。回文一条条留在上面那屏里（右上角可以整屏复制或清屏）。每一次执行都会记进「安全」页的审计日志。</p>
   <div id="cpre"></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-chat"></use></svg> 喊话（不用记指令）</h2>
   <div class="row"><select id="tkact"><option value="say">全服广播 say</option><option value="tell">私聊某人 tell</option><option value="me">动作 /me</option></select>
@@ -1393,7 +1402,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <p class="hint"><b>面板替不了你的那一步</b>：模组本来有两个更对口的开关 —— <code>fakePlayerResident</code>（退出关卡时保留假人，真·常驻）和 <code>allowSpawningOfflinePlayers</code>（允许用 Mojang 查不到的名字，即随便起名）。可它们是 <b>gamerule</b>，而 <b>26.3 这个 beta 的 <code>/gamerule</code> 从 RCON 一条都设不了</b>：<code>gamerule doDaylightCycle false</code> / <code>gamerule allowSpawningOfflinePlayers true</code> / <code>gamerule set …</code> / <code>gamerule …=…</code> 四种写法实测一律 <code>Incorrect argument</code>（连原版规则也一样）。所以面板用「缺席自动拉起」把常驻补上；随便起名只能你进服试敲一次 —— 敲成了告诉我，我把这两个开关做成面板上的一键。</p></div></div></section>
 <!-- ============ 访问记录 ============ -->
 <section id="s-vis">
-   <div class="ptitle"><h2>访问记录</h2><p>谁从哪个地址进来的、在线多久、掉线为什么 —— 穿透下 IP 会全一样，看这里</p></div><div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-user"></use></svg> 谁进过这个服（扫全部日志，含已滚动的 .gz）</h2>
+   <div class="ptitle"><h2>访问记录</h2><p>谁从哪个地址进来的、在线多久、掉线为什么 —— 来源地址按日志原样统计</p></div><div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-user"></use></svg> 谁进过这个服（扫全部日志，含已滚动的 .gz）</h2>
   <div class="row"><button class="b go" onclick="loadVis()">重新扫描</button>
    <select id="visdays" onchange="loadVis()"><option value="3">最近 3 天</option><option value="7">最近 7 天</option><option value="14" selected>最近 14 天</option><option value="45">最近 45 天</option></select>
    <span class="hint" id="vismeta"></span></div>
@@ -1409,8 +1418,9 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <pre id="visrej" style="max-height:260px"></pre></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-info"></use></svg> 这套审计的边界（必须知道）</h2>
   <p class="hint"><code>online-mode=false</code> 时名字完全由客户端自己报，日志里的名字<b>不能证明是谁</b>，只能证明「有人用了这个名字」。<br>
-  走内网穿透时，如果没在「进程/穿透」页启用真实 IP（Paper 的 <code>proxies.proxy-protocol</code>、NeoForge/Fabric 的 HAProxyCompat 等），服务器看到的来源地址往往是穿透客户端所在的本机地址（<code>127.0.0.1</code> 之类），<b>IP 定位不到真实的人，IP 封禁也会误伤所有人</b>；启用并重启后，日志里才会出现真实 IP。反过来，<b>局域网里直连 <code>内网IP:25565</code> 的朋友会显示真实内网地址</b>（比如 <code>192.168.0.18</code>）—— 看到 192.168.x.x 就是走局域网来的，不是穿透。<br>
-  表里 <code>假人</code> 标记的是模组生成的（日志里写 <code>[local]</code>）；<code>真人连接</code> 是带地址进来的 —— 没启用真实 IP 时这个地址会是 <code>127.0.0.1</code>，只能区分「模组假人」和「真人」，分不出是哪个人。<br>
+  走内网穿透时，<b>只有没启用真实 IP 转发</b>（Paper 的 <code>proxies.proxy-protocol</code>、NeoForge/Fabric 的 HAProxyCompat 等）服务器看到的来源地址才往往是穿透客户端所在的本机地址（<code>127.0.0.1</code> 之类），<b>IP 定位不到真实的人，IP 封禁也会误伤所有人</b>；启用并重启后，日志里会出现真实 IP。当前状态：<b id="visrealip">读取中…</b>。<br>
+  反过来，<b>局域网里直连 <code>内网IP:25565</code> 的朋友会显示真实内网地址</b>（比如 <code>192.168.0.18</code>）—— 看到 192.168.x.x 就是走局域网来的，不是穿透。<br>
+  表里 <code>假人</code> 标记的是模组生成的（日志里写 <code>[local]</code>）；<code>真人连接</code> 是带地址进来的 —— 如果真实 IP 没生效，这个地址可能是 <code>127.0.0.1</code>，只能区分「模组假人」和「真人」；已启用真实 IP 时直接看来源地址即可。<br>
   时长是<b>连接时长</b>：从日志里那行「logged in」配到「lost connection」，挂机、进服后没输密码就站着的都照样计 —— 它不是有效游玩时间，也别当成出勤考核。
   真正能挡住冒名的只有登录密码 —— 见「安全」页的高危项。</p></div></section>
 <!-- ============ 身份与名字 ============ -->
@@ -1462,7 +1472,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   <div class="row"><input id="bip" placeholder="IP 地址" style="width:190px">
   <button class="b dg" onclick="ipAct('ban')">封禁该 IP</button>
   <button class="b" onclick="ipAct('pardon')">解封该 IP</button></div>
-  <p class="hint"><svg class="ic" aria-hidden="true"><use href="#i-warn"></use></svg> <b>没启用真实 IP 时，穿透下 IP 封禁基本无效</b>：所有朋友连进来都是穿透服务器的同一个 IP，封了会把所有人一起封掉。要拦人请用「封禁名字」或登录密码；要让 IP 变真，去「进程/穿透」页启用真实 IP。</p></div>
+  <p class="hint"><svg class="ic" aria-hidden="true"><use href="#i-warn"></use></svg> <b>真实 IP 没生效时，穿透下的 IP 封禁会误伤所有人</b>：所有连接可能共用穿透服务器的同一个出口地址；已启用真实 IP 转发后日志里是各自的真实来源，按 IP 封禁才会只影响对应的人。不确定真实 IP 状态或来源时，请优先用「封禁名字」或登录密码；真实 IP 状态可到「进程/穿透」页查看。</p></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-list"></use></svg> 当前名单</h2><div class="row"><button class="b" onclick="loadBans()">刷新</button></div><div id="bans" class="scroll" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div></section>
 <!-- ============ 登录密码 ============ -->
 <section id="s-pw">
@@ -2551,10 +2561,123 @@ function conStatus(){
     +(s.rcon&&s.rcon.lastMs!=null?' · 上次 '+s.rcon.lastMs+' ms':'')+(s.rcon&&s.rcon.fail?' · 失败 '+s.rcon.fail+' 次':''));
 }
 cxInit();
+// ---------- 指令补全（Tab）----------
+// 以前这根指令行只有 ↑↓ 翻历史：指令名要背、子命令要背、玩家名要切到在线玩家页抄。
+// 现在输入时给候选：第一个词补指令名，后面的词补子命令 / 在线玩家名，整行还能从历史里挑。
+// 数据全是现成的（NAMESET 由心跳每 4 秒喂、CH 是本浏览器历史），不额外打接口 —— 不抢资源。
+// 破坏性指令（stop / kill / ban / op…）在说明里用字重标出来，补全不等于鼓励随手执行。
+const CXCMDS=[
+ ['list','看在线人数和名字'],['say','全服广播：say 内容'],['tell','私聊：tell 名字 内容'],['me','动作消息：me 内容'],
+ ['title','给某人显示标题 / 行动栏'],['time','时间：time set day / time query gametime'],['weather','天气：clear / rain / thunder'],
+ ['difficulty','难度：peaceful / normal / hard'],['gamemode','模式：survival / creative / adventure / spectator'],
+ ['gamerule','查 / 改游戏规则'],['tp','传送：tp 谁 到谁 / tp 谁 x y z'],['give','给物品：give 谁 物品id 数量'],
+ ['clear','没收某人的物品','破坏性'],['kill','杀实体：kill @e[type=item] 清掉落物','破坏性'],
+ ['effect','状态效果：effect give 谁 速度 60'],['enchant','给手持物品附魔'],['experience','经验：experience add 谁 10 levels'],
+ ['save-all','立刻存盘'],['save-on','开启自动存盘'],['save-off','关闭自动存盘','破坏性'],['seed','看世界种子'],
+ ['setworldspawn','设置世界出生点'],['spawnpoint','设置某人的重生点'],['worldborder','世界边界：get / set / add'],
+ ['whitelist','白名单：add / remove / list / on / off / reload'],['ban','封名字','破坏性'],['ban-ip','封 IP','破坏性'],
+ ['pardon','解封名字'],['pardon-ip','解封 IP'],['banlist','看封禁名单：players / ips'],['kick','把某人踢下线','破坏性'],
+ ['op','给管理员权限','破坏性'],['deop','撤销管理员权限','破坏性'],['datapack','数据包：list / enable / disable'],
+ ['reload','重载数据包与配方','破坏性'],['stop','关闭服务器（会踢所有人）','破坏性'],
+ ['player','假人：player 名字 spawn / kill'],['backup','FastBack：backup info 看快照']
+];
+// 子命令按「已完成的词」查：'time' 给 set/add/query，'time set' 再给 day/noon/night/midnight
+const CXSUB={
+ 'time':['set','add','query'],'time set':['day','noon','night','midnight'],'time add':['1000'],
+ 'time query':['daytime','gametime','day'],'weather':['clear','rain','thunder'],
+ 'difficulty':['peaceful','normal','hard'],'gamemode':['survival','creative','adventure','spectator'],
+ 'whitelist':['add','remove','list','on','off','reload'],'datapack':['list','enable','disable'],
+ 'banlist':['players','ips'],'experience':['add','set','query'],'effect':['give','clear'],
+ 'worldborder':['get','set','add','center','damage'],'backup':['info'],'player':['spawn','kill'],
+ 'kill':['@e[type=item]','@a','@p','@r'],'save':['-all']
+};
+// 第一个参数是「人」的指令：补在线/缓存玩家名 + 选择器
+const CXWHO=new Set(['tell','msg','w','tp','teleport','give','clear','effect','enchant','experience','xp',
+ 'gamemode','kick','ban','pardon','op','deop','spawnpoint','title','player','kill']);
+const CXSELMAX=12;
+let CXHITS=[],CXSEL=0,CXOPEN=false;
+function cxSplit(v){
+ const segs=String(v).split(/\s+/);
+ const cur=String(v).endsWith(' ')?'':(segs.pop()||'');
+ return {done:segs.filter(Boolean),cur};
+}
+function cxSuggest(v){
+ const {done,cur}=cxSplit(v),lc=cur.toLowerCase(),out=[];
+ const push=(label,insert,desc,grp,danger)=>{if(out.length<CXSELMAX*2)out.push({label,insert,desc:desc||'',grp,danger:!!danger});};
+ if(!done.length){
+  for(const c of CXCMDS)if(!lc||c[0].startsWith(lc))push(c[0],c[0]+' ',c[1],'指令',c[2]);
+ }else{
+  const cmd=done[0].toLowerCase();
+  const sub=CXSUB[done.join(' ').toLowerCase()];
+  if(sub)for(const s of sub)if(!lc||s.toLowerCase().startsWith(lc))push(s,s+' ','','子命令');
+  if(CXWHO.has(cmd)&&done.length===1){
+   for(const n of ['@a','@p','@r','@s'])if(!lc||n.startsWith(lc))push(n,n+' ','选择器','目标');
+   for(const n of NAMESET)if(!lc||n.toLowerCase().startsWith(lc))push(n,n+' ','在线 / 缓存里的玩家','玩家');
+  }
+ }
+ // 历史整条：输入是某条历史的前缀时，给「整行替换」的候选（和上面按词补全分开一组）
+ const vl=String(v).trim().toLowerCase();
+ if(vl)for(const h of CH){const c=h.cmd;if(c.toLowerCase().startsWith(vl)&&c.toLowerCase()!==vl)push(c,c,'最近执行过','历史');}
+ // 去重（同一 insert 只留第一条），再截到上限
+ const seen=new Set(),uniq=[];
+ for(const it of out){if(seen.has(it.grp+'|'+it.insert))continue;seen.add(it.grp+'|'+it.insert);uniq.push(it);if(uniq.length>=CXSELMAX)break;}
+ return uniq;
+}
+function cxPaint(){
+ const box=$('cxc'),inp=$('cin');if(!box||!inp)return;
+ if(!CXHITS.length){cxClose();return;}
+ let h='<div class="tkh">Tab 填入 · ↑↓ 挑 · Esc 关</div>',last='';
+ CXHITS.forEach((it,i)=>{
+  if(it.grp!==last){h+='<div class="tkh">'+esc(it.grp)+'</div>';last=it.grp;}
+  h+='<div class="tko'+(i===CXSEL?' sel':'')+'" role="option" aria-selected="'+(i===CXSEL?'true':'false')+'" data-i="'+i+'">'
+   +'<span class="tkn">'+esc(it.label)+'</span>'
+   +(it.desc?'<span class="tkd">'+(it.danger?'<b>破坏性</b> · ':'')+esc(it.desc)+'</span>':'')+'</div>';
+ });
+ if(box.dataset.h!==h){box.dataset.h=h;box.innerHTML=h;}
+ box.style.display='';CXOPEN=true;
+ inp.setAttribute('aria-expanded','true');
+ if(CXHITS.length)inp.setAttribute('aria-activedescendant','cxopt-'+CXSEL);
+ [...box.querySelectorAll('.tko')].forEach(el=>{
+  el.id='cxopt-'+el.dataset.i;
+  el.onmousedown=e=>{e.preventDefault();cxAccept(CXHITS[+el.dataset.i]);};
+ });
+ const sel=box.querySelector('.tko.sel');if(sel&&sel.scrollIntoView)sel.scrollIntoView({block:'nearest'});
+}
+function cxRender(){
+ const inp=$('cin');if(!inp)return;
+ CXHITS=cxSuggest(inp.value);CXSEL=0;
+ if(CXHITS.length)cxPaint();else cxClose();
+}
+function cxClose(){
+ const box=$('cxc'),inp=$('cin');
+ CXOPEN=false;CXHITS=[];
+ if(box){box.style.display='none';box.dataset.h='';}
+ if(inp){inp.setAttribute('aria-expanded','false');inp.removeAttribute('aria-activedescendant');}
+}
+function cxAccept(it){
+ if(!it)return;
+ const el=$('cin');if(!el)return;
+ if(it.grp==='历史'){el.value=it.insert;}
+ else{const i=el.value.lastIndexOf(' ');el.value=(i<0?'':el.value.slice(0,i+1))+it.insert;}
+ hi=HIST.length;
+ el.focus();
+ cxRender();   // 补完一个词若还有下一级候选（time → set → day），继续给
+}
+$('cin').addEventListener('input',()=>{clearTimeout($('cin')._cxt);$('cin')._cxt=setTimeout(cxRender,90);});
+$('cin').addEventListener('blur',()=>setTimeout(()=>{if(document.activeElement!==$('cin'))cxClose();},140));
 $('cin').addEventListener('keydown',e=>{
- if(e.key==='Enter')runCmd();
- else if(e.key==='ArrowUp'){e.preventDefault();histPrev();}
- else if(e.key==='ArrowDown'){e.preventDefault();hi=Math.min(HIST.length,hi+1);$('cin').value=HIST[hi]||'';}});
+ if(e.key==='Tab'){if(CXOPEN&&CXHITS.length){e.preventDefault();cxAccept(CXHITS[CXSEL]);}return;}
+ if(e.key==='Escape'){if(CXOPEN){e.preventDefault();cxClose();}return;}
+ if(e.key==='Enter'){cxClose();runCmd();return;}
+ if(e.key==='ArrowUp'){
+  if(CXOPEN&&CXHITS.length){e.preventDefault();CXSEL=Math.max(0,CXSEL-1);cxPaint();}
+  else{e.preventDefault();histPrev();}
+  return;}
+ if(e.key==='ArrowDown'){
+  if(CXOPEN&&CXHITS.length){e.preventDefault();CXSEL=Math.min(CXHITS.length-1,CXSEL+1);cxPaint();}
+  else{e.preventDefault();hi=Math.min(HIST.length,hi+1);$('cin').value=HIST[hi]||'';}
+  return;}
+});
 async function runBatch(){
   const t=$('bcmd').value.trim();if(!t)return toast('没有指令','err');
   const btn=$('bgo'),box=$('bout');
@@ -3125,7 +3248,7 @@ async function bulkWl(a){const t=$('wlbulk').value.trim();if(!t)return toast('�
   const lines=(r.done||[]).slice();if(r.warn)lines.push('[警告] '+r.warn);
   $('fout').innerHTML=hl(lines.join('\n'));toast(r.warn?'处理完成，但有警告：'+r.warn:'处理了 '+(r.done||[]).length+' 个',r.warn?'warn':'ok');loadBans();}catch(e){toast(e.message,'err');}}
 async function ipAct(a){if(!$('bip').value.trim())return toast('输入 IP','err');
- if(a==='ban'&&!confirm('封禁 IP '+$('bip').value+'？\n\n注意：走内网穿透时所有朋友都是同一个出口 IP，封了等于把所有人一起挡在门外。\n除非你确定这个 IP 只属于要拦的那个人，否则请用「封禁名字」。'))return;
+ if(a==='ban'&&!confirm('封禁 IP '+$('bip').value+'？\n\n先在「进程/穿透」页确认真实 IP 是否生效：如果没生效，穿透下的玩家可能共用同一个出口地址，封了会把所有人一起挡在门外；真实 IP 生效后这里只封该来源地址。\n除非你确定这个 IP 只属于要拦的那个人，否则请用「封禁名字」。'))return;
  try{const r=await post('/api/banip',{action:a,ip:$('bip').value});const ok=r.ok!==false;
   toast(r.cmd+' → '+String(r.out||'ok').slice(0,70),ok?'ok':'err');loadBans();}catch(e){toast(e.message,'err');}}
 async function loadBans(){try{const r=await api('/api/bans'),s=await api('/api/status');
@@ -3207,8 +3330,13 @@ async function loadVis(){
  try{const v=await api('/api/visits?days='+$('visdays').value);
   $('vismeta').textContent='扫了 '+v.files.length+' 个日志文件 / '+v.lines.toLocaleString()+' 行，发现 '+v.visitors.length+' 个名字';
   const rem=v.visitors.filter(x=>x.kind!=='local');
+  const ri=v.realIp||{};
+  const rEl=$('visrealip');
+  if(rEl)rEl.innerHTML=ri.enabled
+    ? '<span style="color:var(--ok)">已启用（'+esc(ri.method||'PROXY protocol')+'）</span>，日志里的来源地址按真实地址统计'
+    : '<span style="color:var(--warn)">未确认启用</span>，穿透连接可能仍显示回环地址，请到「进程/穿透」页检查';
   $('visalert').innerHTML=(v.suspicious.length
-    ?`<div class="lv high"><b>管理员名字经穿透通道进服 ${v.suspicious.length} 次</b><p class="hint">穿透下所有人的来源都是 127.0.0.1，分不出是谁 —— 下面每一次都要你自己确认是不是本人。</p><p>${v.suspicious.map(s=>dt(s.at)+' — '+esc(s.name)+' 来自 '+esc(s.addr)).join('<br>')}</p></div>`
+    ?`<div class="lv high"><b>管理员名字进服 ${v.suspicious.length} 次</b><p class="hint">${ri.enabled?'真实 IP 转发已启用：请按下面的来源 IP 核对是不是本人。':'真实 IP 转发尚未确认生效：如果日志来源是回环地址，可能分不出是谁，请核对是否本人或到「进程/穿透」页检查真实 IP。'}</p><p>${v.suspicious.map(s=>dt(s.at)+' — '+esc(s.name)+' 来自 '+esc(s.addr)+(s.why?'（'+esc(s.why)+'）':'')).join('<br>')}</p></div>`
     :(rem.length?`<div class="lv mid"><b>有 ${rem.length} 个非假人连接</b><p>${rem.map(x=>esc(x.name)+' 进 '+x.joins+' 次，地址 '+esc(x.joinText||'(日志里没带地址)')).join('<br>')}</p></div>`
      :'<p class="hint" style="color:var(--ok)">目前只有模组生成的假人进过服，还没有任何真实网络连接。</p>'));
   $('vistbl').innerHTML=v.visitors.length?`<table class="srt"><tr><th>名字</th><th>性质</th><th>进</th><th>出</th><th>来源地址</th><th>最后活动</th><th>掉线原因</th></tr>
@@ -3365,12 +3493,26 @@ async function drillB() {
 }
 
 // ---------- 磁盘与备份校验 ----------
+/* 磁盘统计现在是「后台分片算 + 请求立刻拿缓存」：第一次还没有结果时后端回 pending，
+   过期时回 stale + at。这里必须把这两种状态说出来 —— 不许把「还没算完」画成 0 字节，
+   也不许把几分钟前的数字当成刚刚量到的（DESIGN 第 29 条）。 */
+let DISK_TRIES=0,DISK_TIMER=0;
+function diskRetry(ms){clearTimeout(DISK_TIMER);DISK_TIMER=setTimeout(()=>{if(CURTAB==='back')loadDisk();else DISK_TRIES=0;},ms);}
 async function loadDisk(){try{const d=await api('/api/disk');
+ if(d.pending){
+   $('diskmeta').textContent='正在统计磁盘占用…（要遍历世界树、快照仓库和整合包，第一次约几秒到十几秒；统计在后台分片跑，不会卡住面板）';
+   if(DISK_TRIES++<40)diskRetry(2500);   // 表格保留骨架行，不画一个假的 0
+   return;
+ }
+ DISK_TRIES=0;
  const max=Math.max(1,...d.items.map(x=>Math.max(0,x.bytes)));
- $('diskmeta').textContent=(d.dFreeGB<0||d.dTotalGB<0?'磁盘剩余空间读不到（目录可能已卸载或不可访问）':'D 盘剩余 '+d.dFreeGB+' GB / '+d.dTotalGB+' GB')+'，这个目录合计约 '+(d.total/1073741824).toFixed(2)+' GB';
+ const age=d.at?Math.max(0,Math.round((Date.now()-d.at)/1000)):0;
+ $('diskmeta').textContent=(d.dFreeGB<0||d.dTotalGB<0?'磁盘剩余空间读不到（目录可能已卸载或不可访问）':'磁盘剩余 '+d.dFreeGB+' GB / '+d.dTotalGB+' GB')+'，这个目录合计约 '+(d.total/1073741824).toFixed(2)+' GB'
+   +(d.stale?'（这是 '+dur(age)+'前量到的，正在后台重算）':'');
  $('disktbl').innerHTML=`<table class="srt"><tr><th>项目</th><th>位置</th><th>占用</th><th></th></tr>${d.items.map(x=>
   `<tr><td>${esc(x.label)}</td><td class="mono">${esc(x.dir)}</td><td>${x.bytes<0?'<span style="color:var(--err)">'+esc(x.error)+'</span>':('<b>'+x.MB.toFixed(1)+' MB</b>')}</td>
   <td><div style="background:var(--acc);height:6px;border-radius:var(--r-pill);width:${Math.max(2,Math.round(Math.max(0,x.bytes)/max*140))}px;opacity:.7"></div></td></tr>`).join('')}</table>`;
+ if(d.stale)diskRetry(4000);else clearTimeout(DISK_TIMER);
 }catch(e){$('disktbl').textContent=e.message;}}
 async function verifyB(){const f=$('vfSel').value;if(!f)return toast('先选一份备份','err');
  $('vfout').innerHTML='<p class="hint">正在展开 '+esc(f)+' 的文件清单……（85 MB 包约 5-20 秒）</p>';
@@ -4854,6 +4996,9 @@ async function loadRealIp(){
   }
   if((r.recentIps||[]).length){
    h+='<p class="hint" style="margin-top:var(--sp-2)">最近日志里的来源地址：'+r.recentIps.map(x=>'<code>'+esc(x.ip)+'</code>'+(x.loopback?'（回环）':'')+' ×'+x.n).join('　')+'</p>';
+   if(r.enabled&&r.recentIps.every(x=>x.loopback))h+='<p class="hint" style="color:var(--warn)">最近日志里仍是回环地址：可能是启用前的旧日志，或 PROXY 头未生效；等玩家重新连接后再看来源地址是否变化。</p>';
+  }else if(r.enabled){
+   h+='<p class="hint" style="margin-top:var(--sp-2)">最近日志里还没有玩家登录来源记录；有玩家进服后再看这里的来源地址。</p>';
   }
   h+='<div class="note" style="margin-top:var(--sp-2)"><b>frpc.toml 里对应的 proxy 加这一行（v2）：</b>'+
    '<pre id="frpsnip" style="margin:var(--sp-1) 0">'+esc(r.snippet||'')+'</pre>'+
@@ -5269,8 +5414,8 @@ async function loadSusp(){
 }
 function renderAlert(hist){
   const box=$('alert');if(!box)return;const out=[];
-  if(SUSP&&SUSP.length)out.push({cls:'hi',t:'管理员名字经穿透通道进服 × '+SUSP.length+'（是不是你本人，自己确认）',
-    why:SUSP.slice(0,3).map(s=>((s.at?new Date(s.at).toLocaleString('zh-CN',{hour12:false}):'?')+' · '+s.name+' 来自 '+s.addr+'（穿透下全是 127.0.0.1）')).join('；'),go:'vis',gl:'去看访问记录'});
+  if(SUSP&&SUSP.length)out.push({cls:'hi',t:'管理员名字进服 × '+SUSP.length+'（核对来源 IP 是否本人）',
+    why:SUSP.slice(0,3).map(s=>((s.at?new Date(s.at).toLocaleString('zh-CN',{hour12:false}):'?')+' · '+s.name+' 来自 '+s.addr+(s.why?'（'+s.why+'）':''))).join('；'),go:'vis',gl:'去看访问记录'});
   if(SECHI.length)out.push({cls:'hi',t:'高危安全项 '+SECHI.length+' 个',why:SECHI.map(c=>c.title).join(' ｜ ').slice(0,220),go:'sec',gl:'去「安全」页处理'});
   // 冒名/穿透进服检查读不到时，以前是"这一条干脆不出现"—— 用户读到的是"没有可疑访问"，真相是没查成。
   if(SUSP===null&&SUSP_ERR)out.push({cls:'',t:'冒名/穿透进服检查这一屏没读到',why:SUSP_ERR,go:'vis',gl:'去「访问记录」页重试'});
@@ -5482,7 +5627,7 @@ async function refresh(forceStatus){try{
    <p class="hint">③ 把公网地址:外部端口发给朋友，外部端口很可能不是 ${s.port}</p>
    <p class="hint">④ 游戏端口 ${s.running?'<b style="color:var(--ok)">正在监听</b>':'<b style="color:var(--err)">没在监听</b>'}；RCON 25575 穿透没转发就到不了公网</p>
    <p class="hint">⑤ prevent-proxy-connections 必须是 false，否则穿透连不上（「安全」页会检查）</p>
-   <p class="hint">⑥ 真实 IP：先看上面「真实 IP」卡片。frp 的 proxy 要加 <code>transport.proxyProtocolVersion = "v2"</code>，且服务端支持 PROXY（Paper 内置 / NeoForge/Fabric 装 HAProxyCompat）；否则日志里只会看到 127.0.0.1。</p>
+   <p class="hint">⑥ 真实 IP：先看上面「真实 IP」卡片。frp 的 proxy 要加 <code>transport.proxyProtocolVersion = "v2"</code>，且服务端支持 PROXY（Paper 内置 / NeoForge/Fabric 装 HAProxyCompat）；否则日志里可能只看到回环地址（<code>127.0.0.1</code>）。</p>
    <p class="hint" style="color:var(--warn)">⑦ 高危项还有 ${hi.length} 个，见「安全」页。</p></div>`;
   }
  }catch(e){}
@@ -6616,7 +6761,7 @@ async function pfExtra(n) {
             + (s ? 'color-mix(in srgb,var(--heat) ' + Math.round(a * 100) + '%,var(--surface2))' : 'var(--surface2)') + ';color:var(--txt)">'
             + d.lb + ' ' + (s ? (s >= 3600 ? (s / 3600).toFixed(1) + '时' : s >= 60 ? Math.round(s / 60) + '分' : '<1分') : '·') + '</span>';
         }).join('') + '</p>';
-      if (x.ipList && x.ipList.length) html += '<p class="hint">日志里出现过的来源地址：<code>' + esc(x.ipList.join(' 、 ')) + '</code>（没启用真实 IP 时，内网穿透下这通常是穿透客户端自己的地址；启用后应显示真实公网 IP）</p>';
+      if (x.ipList && x.ipList.length) html += '<p class="hint">日志里出现过的来源地址：<code>' + esc(x.ipList.join(' 、 ')) + '</code>（没启用真实 IP 时，内网穿透下这里可能是穿透客户端自己的回环地址；已启用真实 IP 时这里就是真实来源 IP）</p>';
     }
   } catch (e) { html += '<p class="hint" style="color:var(--err)">进服记录没查到：' + esc(e.message) + '</p>'; }
   try {

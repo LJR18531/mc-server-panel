@@ -978,7 +978,7 @@ process.on('unhandledRejection', crash);
     vm2.runInContext(ESCKIT + '\n' + code, vm2.createContext(cx2));
     vm2.runInContext('renderAlert([{at:1791000000000,lag:1},{at:1791000000001,lag:0}])', cx2);
     html1 = boxEl.innerHTML;
-    const WANTA = ['<use href="#i-close">', 'data-i="0"', 'class="ab hi"', '管理员名字经穿透通道进服', '高危安全项 2 个', '最近 5 分钟卡顿 1 次', '去看访问记录'];
+    const WANTA = ['<use href="#i-close">', 'data-i="0"', 'class="ab hi"', '管理员名字进服 × 1', '核对来源 IP 是否本人', '高危安全项 2 个', '最近 5 分钟卡顿 1 次', '去看访问记录'];
     const missA = WANTA.filter(s => !html1.includes(s));
     alNote = html1.length + ' 字符 HTML · ' + (WANTA.length - missA.length) + '/' + WANTA.length + ' 个特征都在';
     if (html1.includes('${') || html1.indexOf("ico('") >= 0) alErr = '渲染结果里有未插值的 ${ 或 ico(';
@@ -991,7 +991,7 @@ process.on('unhandledRejection', crash);
       else {
         els[0].onclick({ target: { classList: { contains: c => c === 'x' } } });
         if (!/已收起 1 条提醒/.test(boxEl.innerHTML)) alErr = '点✕之后没出现「已收起 1 条提醒」';
-        else if (/管理员名字经穿透通道进服/.test(boxEl.innerHTML)) alErr = '点✕但那条还挂着';
+        else if (/管理员名字进服 × /.test(boxEl.innerHTML)) alErr = '点✕但那条还挂着';
         else if (seen.length) alErr = '点✕不该跳页，却跳了 ' + seen.join(',');
         else {
           // ② 点剩下的条 → 跳到对应页
@@ -1004,7 +1004,7 @@ process.on('unhandledRejection', crash);
             else {
               // ③ 点恢复 → 全部回来
               undoEl.onclick();
-              if (!/管理员名字经穿透通道进服/.test(boxEl.innerHTML)) alErr = '点「全部恢复显示」之后那条没回来';
+              if (!/管理员名字进服 × /.test(boxEl.innerHTML)) alErr = '点「全部恢复显示」之后那条没回来';
               else alNote += ' · 叉掉→收起计数→跳页→恢复 四步全通（跳去 ' + seen[0] + '）';
             }
           }
@@ -3408,9 +3408,56 @@ process.on('unhandledRejection', crash);
   ok('世界体积一趟递归算完（原来同一棵树走两遍）',
     /function dirSizeBoth\(p\)/.test(src) && /const both = dirSizeBoth\(w\);/.test(src) && !/dirSize\(w, true\)/.test(src),
     '字节级复核过：含快照 485 MB / 不含 218 MB 与两遍法完全一致');
-  ok('磁盘分析只在启动时热一次（跟着 12 秒一圈会每分钟卡 650ms）',
-    /if \(k === 'size' && !diskWarmed\)/.test(src) && /memo\('disk', 300000, diskReportRaw\)/.test(src),
-    '实测 /api/disk 首次 647ms → 1ms');
+  ok('磁盘统计不在请求路径上重算：缓存过期只标 stale 并后台重算，第一次没结果回 pending',
+    /function diskReport\(\)/.test(src) && /const DISK_TTL = 300000;/.test(src) &&
+      /if \(c && Date\.now\(\) - c\.at < DISK_TTL\) return c\.val;/.test(src) &&
+      /diskKick\(\);/.test(src) && /stale: true, at: c\.at/.test(src) && /pending: true/.test(src) &&
+      /\['disk', 240000, \(\) => \{ diskKick\(\); \}\]/.test(src) && !/diskWarmed/.test(src),
+    '旧写法 memo(300000) + 只在开机热一次：开机 5 分钟后谁开备份页谁就同步重算，实测冷算 8.8 秒整页冻住；'
+      + '现在预热节奏 240 秒 < TTL 300 秒，请求永远只读缓存（热缓存实测 4.7ms）');
+  ok('磁盘遍历分片让出事件循环（世界树是最贵的一项，不许霸占循环）',
+    /async function walkSizeAsync\(p, opt\)/.test(src) && /const DU_BATCH = 64;/.test(src) &&
+      /setImmediate/.test(src) && /await Promise\.all\(batch\.map\(x => fs\.promises\.stat\(x\[0\]\)\.catch\(\(\) => null\)\)\)/.test(src) &&
+      /const both = await walkSizeAsync\(w\);/.test(src) && /async function diskReportRaw\(\)/.test(src),
+    '按批 64 并行 stat、每批让出一次：同一棵 728MB 世界树实测最长阻塞 2815ms（同步整段）→ 26ms，字节数与同步法完全一致');
+  ok('磁盘页把「还没算完」和「数字是旧的」说出来，不画假 0、不冒充刚量到',
+    /if\(d\.pending\)/.test(page.text) && /正在统计磁盘占用/.test(page.text) &&
+      /d\.stale\?'（这是 '\+dur\(age\)\+'前量到的，正在后台重算）'/.test(page.text) &&
+      /function diskRetry\(ms\)/.test(page.text) && /if\(CURTAB==='back'\)loadDisk\(\)/.test(page.text),
+    'pending 保留骨架行 + 2.5 秒重试（最多 40 次、离开备份页就停）；stale 标出数据年龄并 4 秒后补一次');
+
+  // ---------- 控制台指令补全：真跑页面里那份 cxSuggest，喂合成数据 ----------
+  // 只验「补全给出什么」这段纯逻辑（不碰 DOM）：指令名 / 子命令 / 玩家名 / 历史四路候选都要对，
+  // 破坏性指令必须带标记。数据源 NAMESET / CH 用合成值注入，不依赖这台机器真有没有玩家。
+  try {
+    const vmC = require('vm');
+    const from = page.text.indexOf('const CXCMDS=');
+    const to = page.text.indexOf('function cxPaint(');
+    if (from < 0 || to < 0 || to <= from) throw new Error('页面里抽不到补全的数据与 cxSuggest');
+    const seg = page.text.slice(from, to);
+    const cxC = vmC.createContext({ NAMESET: new Set(['Alice', 'Bob', 'Alex']), CH: [{ cmd: 'time set day' }, { cmd: 'save-all' }] });
+    vmC.runInContext(seg + '\nglobalThis.suggest=cxSuggest;globalThis.split=cxSplit;', cxC);
+    const S = cxC.suggest;
+    const first = S('ti').map(x => x.label);
+    const sub = S('time ').map(x => x.label);
+    const sub2 = S('time set ').map(x => x.label);
+    const who = S('tell ').map(x => x.label);
+    const hist = S('time set d').filter(x => x.grp === '历史').map(x => x.label);
+    const stop = S('stop').find(x => x.label === 'stop');
+    const empty = S('zzzznope');
+    const okC = first.includes('time') && !first.includes('list')
+      && sub.includes('set') && sub.includes('query')
+      && sub2.includes('day') && sub2.includes('night')
+      && who.includes('Alice') && who.includes('Bob') && who.includes('@a')
+      && hist.includes('time set day')
+      && stop && stop.danger === true
+      && empty.length === 0;
+    ok('控制台 Tab 补全：指令名/子命令/玩家名/历史四路候选都对，破坏性指令带标记，无匹配给空',
+      okC && /function cxAccept\(it\)/.test(page.text) && /e\.key==='Tab'/.test(page.text) &&
+        /id="cxc"/.test(page.text) && /aria-controls="cxc"/.test(page.text),
+      'ti→' + first.join('/') + ' · time␣→' + sub.join('/') + ' · time set␣→' + sub2.join('/') +
+        ' · tell␣含 ' + who.filter(x => !x.startsWith('@')).join('/') + ' · 历史命中 ' + hist.join('/') + ' · stop.danger=' + (stop && stop.danger));
+  } catch (e) { ok('控制台 Tab 补全：指令名/子命令/玩家名/历史四路候选都对，破坏性指令带标记，无匹配给空', false, '★' + e.message); }
 
   // ---------- 3.5.0：物品库（贴图 / 中文名）与发放列表 ----------
   // 起因是"把背包里的贴图全部补全"这句话。量下来真正的问题不是贴图丢了，而是**发放列表里 45% 根本不是物品**
@@ -4405,6 +4452,34 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         !!vs11 && vs11.ipList.length === 1 && vs11.ipList[0] === '2001:db8::1',
       JSON.stringify({ n: vis11.visitors.length, names: vis11.visitors.map(v => v.name), ip: vs11 && vs11.ipList, polluted: polluted11 }));
   } catch (e) { ok('访问记录用无原型表：日志里玩家名是 __proto__ 也不会把会话写进 Object.prototype 或丢记录；IPv6 来源 /[2001:db8::1]:5555 正确提取为 2001:db8::1', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  try {
+    const vm12v = require('vm');
+    const mkVisCtx = enabled => vm12v.createContext({
+      path, SERVER_DIR: path.join(os.tmpdir(), 'mcpanel-srv12v'),
+      json: () => [{ name: 'AdminProbe' }],
+      realIpStatus: () => ({ enabled, method: 'MOD 读取 PROXY 头', mode: 'mod', kindLabel: 'NeoForge' }),
+      logScan: () => ({ files: [{ p: 'latest.log' }], groups: [{ p: 'latest.log', lines: 3, entries: [
+        { at: 1000, lv: 'INFO', src: '', msg: 'AdminProbe[/203.0.113.9:5555] logged in with entity id 1' },
+        { at: 2000, lv: 'INFO', src: '', msg: 'AdminProbe[/127.0.0.1:5556] logged in with entity id 2' },
+        { at: 3000, lv: 'INFO', src: '', msg: 'AdminProbe lost connection: Disconnected' }
+      ] }] })
+    });
+    const cOn = mkVisCtx(true); vm12v.runInContext(grab5(src, 'scanVisits'), cOn);
+    const vOn = cOn.scanVisits(7);
+    const cOff = mkVisCtx(false); vm12v.runInContext(grab5(src, 'scanVisits'), cOff);
+    const vOff = cOff.scanVisits(7);
+    const sReal = vOn.suspicious.find(s => s.ip === '203.0.113.9');
+    const sLoopOn = vOn.suspicious.find(s => s.ip === '127.0.0.1');
+    const sLoopOff = vOff.suspicious.find(s => s.ip === '127.0.0.1');
+    const oldWording = /穿透下全是 127\.0\.0\.1|所有人的来源都是 127\.0\.0\.1|管理员名字经穿透通道进服|穿透下 IP 会全一样|内网穿透下所有人显示同一个 IP/.test(page.text + src);
+    ok('管理员进服告警按真实日志来源和真实 IP 状态措辞：不再把所有来源说成穿透 127.0.0.1',
+      vOn.realIp && vOn.realIp.enabled === true && vOn.realIp.method === 'MOD 读取 PROXY 头' &&
+        vOff.realIp && vOff.realIp.enabled === false &&
+        sReal && sReal.loop === false && /非回环/.test(sReal.why) &&
+        sLoopOn && sLoopOn.loop === true && /真实 IP 转发已启用/.test(sLoopOn.why) &&
+        sLoopOff && sLoopOff.loop === true && /尚未确认生效/.test(sLoopOff.why) && !oldWording,
+      JSON.stringify({ on: vOn.suspicious.map(s => [s.ip, s.why]), off: vOff.suspicious.map(s => [s.ip, s.why]) }));
+  } catch (e) { ok('管理员进服告警按真实日志来源和真实 IP 状态措辞：不再把所有来源说成穿透 127.0.0.1', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
   try {
     const vm11 = require('vm');
     const cx11r = vm11.createContext({ json: () => ({ active: '/srv/a', list: [{ dir: '/srv/a', name: 'A' }, { dir: 123 }, { dir: {} }, { dir: '   ' }, null] }), path, SERVERS_F: 'servers.json' });

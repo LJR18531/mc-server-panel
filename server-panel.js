@@ -2036,6 +2036,47 @@ function dirSizeBoth(p) {
   try { walk(p, false); } catch (e) { return { total: -1, git: 0 }; }
   return { total, git };
 }
+// 分片让出的异步遍历：和 dirSizeBoth 同一套口径（一趟同时给「不含 .git / 含 .git」两个数），
+// 但按批并行 stat、每批之间把事件循环还回去。磁盘统计要遍历世界树 + 快照仓库，
+// 同步走一遍实测冷算 8.8 秒 —— 那 8.8 秒里整个面板（4 秒轮询、按钮、日志滚动）全冻住。
+// 用显式栈代替递归：异步递归会让每一层都挂着一个 Promise，深目录上既慢又难让出。
+// 批大小与让出频率是量出来的（同一棵 728MB 的世界树，五组参数各跑一遍）：
+//   批 64/每批让出 5527ms·最长堵 26ms · 批 256/每批 5759ms·24ms · 批 256/每4批 11875ms·31ms
+//   批 1024/每批 14082ms·148ms · 批 1024/每4批 6254ms·30ms
+// 取批 64 + 每批让出：总耗时约为同步的 2 倍，但最长阻塞从「整段 2815ms」降到 26ms。
+const DU_BATCH = 64;
+const duYield = () => new Promise(r => setImmediate(r));
+async function walkSizeAsync(p, opt) {
+  opt = opt || {};
+  let total = 0, git = 0, rootOk = true;
+  const stack = [[p, false]];
+  while (stack.length) {
+    const cur = stack.pop(), d = cur[0], inGit = cur[1];
+    let ents;
+    try { ents = await fs.promises.readdir(d, { withFileTypes: true }); }
+    catch (e) { if (d === p) rootOk = false; continue; }
+    const files = [];
+    for (const e of ents) {
+      const f = path.join(d, e.name), into = inGit || e.name === '.git';
+      if (e.isDirectory()) {
+        if (opt.skipGit && e.name === '.git') continue;
+        if (opt.skip && opt.skip.has(path.resolve(f))) continue;
+        stack.push([f, into]);
+      } else files.push([f, into]);
+    }
+    // 按批并行 stat，不是一个文件一次 await：逐个 await 实测比同步遍历还慢 4.7 倍
+    // （每个文件都变成一次独立的异步往返，吃不满 libuv 线程池）。一批 64 个并行发出去，
+    // 每批之间让出一次事件循环 —— 既不霸占循环，也不把总耗时拖垮。
+    for (let i = 0; i < files.length; i += DU_BATCH) {
+      const batch = files.slice(i, i + DU_BATCH);
+      const sts = await Promise.all(batch.map(x => fs.promises.stat(x[0]).catch(() => null)));
+      for (let k = 0; k < sts.length; k++) { const st = sts[k]; if (st) { total += st.size; if (batch[k][1]) git += st.size; } }
+      await duYield();
+    }
+    if (!files.length) await duYield();
+  }
+  return rootOk ? { total, git } : { total: -1, git: 0 };
+}
 // 最近一次 metrics.ps1 的采样缓存。必须声明在 javaProc() 之前：那是 let，
 // 放在下面会让 javaProc 里对 M 的引用落进暂时性死区（一旦提前调用就是 ReferenceError）。
 let M = { java: false, cpuPct: 0, at: 0 };
@@ -4100,6 +4141,11 @@ function scanVisits(daysBack) {
   // 导致访客记录被算到 Object.prototype 上（甚至污染全局）。这里统一用无原型表。
   const byName = Object.create(null);
   let lines = 0, suspicious = [], rejected = [];
+  // 真实 IP 现在可通过 PROXY protocol（HAProxyCompat/Paper）生效，不能再把所有来源都当成 127.0.0.1 穿透；
+  // 这里只记录当前真实 IP 是否启用，具体告警按每条登录日志的实际来源地址判断。
+  let riState = null;
+  try { if (typeof realIpStatus === 'function') riState = realIpStatus(); } catch (e) { riState = null; }
+  const realIpOn = !!(riState && riState.enabled);
   // 在线时长的算法：logged in 开一个会话，lost connection / left the game 收一个会话。
   // 崩溃或直接 kill 进程不会有断开行，所以看到"启动完成"标记时，把还挂着的老会话在启动时刻强制收尾 ——
   // 不然时长会一路加到"现在"，一个人能算出几十天。
@@ -4151,10 +4197,16 @@ function scanVisits(daysBack) {
         rec.joins++; rec[local ? 'local' : 'remote']++; if (ip) rec.ips[ip] = (rec.ips[ip] || 0) + 1;
         rec.first = Math.min(rec.first || t, t); rec.last = Math.max(rec.last, t);
         open[lk] = t;
-        if (!local && ops.indexOf(lk) >= 0)
-          // 穿透下所有人都是 127.0.0.1，"本机/远程"分不出来 —— 这条警报的含义是"管理员名字有人进服"，
-          // 是不是你本人只能你自己判断，所以措辞不能写成"冒用"。
-          suspicious.push({ at: t, name, addr, why: '管理员名字经穿透通道进入（穿透下所有人都显示 127.0.0.1；不是你本人就是有人在用这个名字）' });
+        if (!local && ops.indexOf(lk) >= 0) {
+          const ipN = String(ip || '').replace(/^::ffff:/i, '');
+          const loop = /^127\./.test(ipN) || ipN === '::1' || ipN === '0:0:0:0:0:0:0:1';
+          const why = loop
+            ? (realIpOn
+              ? '回环地址：真实 IP 转发已启用，但这条日志仍是回环（可能是旧日志或 PROXY 头未生效），请核对是否本人'
+              : '回环地址：真实 IP 转发尚未确认生效，穿透连接可能显示回环地址，请核对是否本人')
+            : '非回环地址，请按来源 IP 核对是否本人';
+          suspicious.push({ at: t, name, addr, ip, loop, why });
+        }
         continue;
       }
       m = line.match(/^([A-Za-z0-9_]{2,16}) lost connection: (.*)$/);
@@ -4192,7 +4244,10 @@ function scanVisits(daysBack) {
       joinText: Object.entries(v.ips).map(([k, n]) => k + '×' + n).join(', ')
     })).sort((a, b) => b.last - a.last),
     suspicious, rejected: rejected.slice(-40),
-    opNames: ops
+    opNames: ops,
+    realIp: riState
+      ? { enabled: realIpOn, method: riState.method || '', mode: riState.mode || '', kindLabel: riState.kindLabel || '' }
+      : { enabled: false, method: '', mode: '', kindLabel: '' }
   };
 }
 
@@ -4235,7 +4290,7 @@ function cachedWorldSizes() {
 // 以前它们的缓存 TTL（20/60/8 秒）比页面 15 秒的状态轮询还短，等于每次刷新都现场重算一遍。
 // 现在改成后台按节奏刷新 + 请求只读缓存；没人看面板时刷新节奏自动放慢。
 function memoPut(key, val) { MEMO[key] = { at: Date.now(), val }; }
-let warmTimer = 0, warming = false, diskWarmed = false;
+let warmTimer = 0, warming = false;
 // 每一项各占一个宏任务 + 各有各的节奏。原来六项挤在一个 tick 里连着跑（git 起子进程 + 世界目录递归 stat + netstat），
 // 事件循环整段被堵住 —— 实测 /api/status 中位数 4ms，但会被顶到 422ms；拆成一项一个宏任务后 p90 从 58ms 降到 8ms，
 // 剩下那次 400ms 是"世界目录两遍递归 stat"（size）—— 它一分钟也变不了多少，所以按各自的节奏跑，不必 12 秒全算一遍。
@@ -4249,7 +4304,10 @@ const WARM = [
   // 完整性扫描（对所有 mod jar 算 SHA1 指纹）是巡检报告里最重的一项，却一直没进预热清单 ——
   // 于是冷报告每次都现场把整包 mod 重算一遍指纹（自检那条 ~2.6s 慢端点就是它）。
   // 和 size/snap/crash/zip 同待遇：后台按 2 分钟节奏算好，报告与"模组一致性"页直接命中缓存。
-  ['integrity', 120000, () => { memoPut('integrity', modIntegrity()); }]
+  ['integrity', 120000, () => { memoPut('integrity', modIntegrity()); }],
+  // 磁盘分析：节奏必须短于 DISK_TTL（5 分钟），否则缓存一过期就轮到请求路径现场重算。
+  // 它自己是异步分片的（diskKick → walkSizeAsync），放进预热圈不会堵住事件循环。
+  ['disk', 240000, () => { diskKick(); }]
 ];
 const warmAt = {};
 function warmOnce() {
@@ -4262,10 +4320,6 @@ function warmOnce() {
       if (Date.now() - (warmAt[k] || 0) < every) continue;      // 没到自己的节奏就跳过
       warmAt[k] = Date.now();
       try { fn(); } catch (e) {}
-      if (k === 'size' && !diskWarmed) {                         // 磁盘分析只在启动时热一次
-        diskWarmed = true;
-        try { memoPut('disk', diskReportRaw()); } catch (e2) {}
-      }
       setTimeout(step, 0); return;                                // 一项一个宏任务，别把循环堵死
     }
     warming = false;
@@ -6925,7 +6979,28 @@ function playerProfile(name) {
   };
 }
 // 磁盘占用 ----
-function diskReport() { return memo('disk', 300000, diskReportRaw); }
+// 以前这里是 memo('disk', 300000, diskReportRaw)：缓存 5 分钟，但只在开机预热一次。
+// 于是开机 5 分钟之后，谁打开备份页谁就在请求路径上同步重算整棵目录树 —— 实测冷算 8.8 秒，
+// 那 8.8 秒里面板所有轮询和按钮一起冻住（ PRODUCT.md 的「不抢资源」直接被违反）。
+// 现在改成 stale-while-revalidate：请求永远立刻拿缓存（过期了就标 stale 并后台重算），
+// 一次都还没有结果时如实回 pending，让页面写「正在统计」而不是画一个假的 0。
+const DISK_TTL = 300000;
+let diskBusy = false;
+function diskKick() {
+  if (diskBusy) return;
+  diskBusy = true;
+  Promise.resolve().then(() => diskReportRaw())
+    .then(v => { MEMO.disk = { at: Date.now(), val: v, ttl: DISK_TTL }; })
+    .catch(() => {})
+    .then(() => { diskBusy = false; });
+}
+function diskReport() {
+  const c = MEMO.disk;
+  if (c && Date.now() - c.at < DISK_TTL) return c.val;
+  diskKick();
+  if (c) return Object.assign({}, c.val, { stale: true, at: c.at });
+  return { items: [], total: 0, dFreeGB: -1, dTotalGB: -1, pending: true };
+}
 // 只统计"这个目录里除 exclude 这些子树以外"的字节数。以前算「服务端程序文件」是
 // dirSize(SERVER_DIR) - ΣdirSize(world)：先连世界一起整棵走一遍，再把每个世界单独走一遍，
 // 多世界服等于把几十 GB 的世界读两遍（/api/disk 实测 0.9~1.1 秒，同步阻塞整个面板）。
@@ -6960,39 +7035,44 @@ function tarBackupBytes(dir) {
   } catch (e) {}
   return t;
 }
-function diskReportRaw() {
+async function diskReportRaw() {
   const kb = b => Math.round(b / 1024);
   const items = [];
   // dirSize 对不存在的目录返回 -1（哨兵值）。以前这个 -1 一路传到界面上，显示成 "-0.0MB" ——
   // 别人机器上目录名不一样是常态（没有 tools/、没有 .git），界面就该老老实实写"没有这个目录"，不是负数。
-  const add = (label, p, fn) => {
+  // 每一项之间让出一次事件循环：整份报告不再是一段连续的同步重活。
+  const add = async (label, p, fn) => {
     if (!fs.existsSync(p)) { items.push({ label, bytes: 0, missing: true, dir: (path.relative(ROOT, p) || '.') + '（没有这个目录）' }); return; }
-    try { const b = fn(p); items.push({ label, bytes: Math.max(0, b), dir: path.relative(ROOT, p) || '.' }); }
+    try { const b = await fn(p); items.push({ label, bytes: Math.max(0, b), dir: path.relative(ROOT, p) || '.' }); }
     catch (e) { items.push({ label, bytes: 0, dir: path.relative(ROOT, p), err: String(e.message || e).slice(0, 60) }); }
+    await duYield();
   };
   // 每个世界单独一行：只报主世界会让"这 40GB 是什么"在多世界服上完全对不上账。
-  // 每棵世界树只走一遍：dirSizeBoth 同时给"不含快照 / 快照"两个数；以前这里走两遍（dirSize(w,true) + dirSize(w/.git)）。
+  // 每棵世界树只走一遍，同时给"不含快照 / 快照"两个数；世界树是这份报告里最贵的一项（实测 875ms），
+  // 所以走分片让出的 walkSizeAsync，而不是同步的 dirSizeBoth —— 口径完全一样，只是不再霸占事件循环。
   const worldPaths = allWorldDirs();
   for (const w of worldPaths) {
     const lab = worldLabel(w);
-    const both = dirSizeBoth(w);
+    const both = await walkSizeAsync(w);
     items.push({ label: '世界本体 · ' + lab + '（不含快照）', bytes: Math.max(0, both.total - both.git), dir: path.relative(ROOT, w) || '.' });
     items.push({ label: 'FastBack 快照 · ' + lab + '/.git', bytes: Math.max(0, both.git), dir: path.relative(ROOT, path.join(w, '.git')) });
+    await duYield();
   }
-  add('backups 里的 tar.gz', BACKUP_DIR, tarBackupBytes);
-  add('服务端日志', path.join(SERVER_DIR, 'logs'), p => dirSize(p, false));
-  add('服务端模组', path.join(SERVER_DIR, 'mods'), p => dirSize(p, false));
+  await add('backups 里的 tar.gz', BACKUP_DIR, tarBackupBytes);
+  await add('服务端日志', path.join(SERVER_DIR, 'logs'), p => dirSize(p, false));
+  await add('服务端模组', path.join(SERVER_DIR, 'mods'), p => dirSize(p, false));
   // 单独列这一项，但它是 mods\\ 的子集，total 里不能再算一遍（sub 标记）
   items.push({ label: '　└ BlockHistory 记录库（只涨不缩，已含在上一行里）', sub: true,
     bytes: Math.max(0, dirSize(path.join(SERVER_DIR, 'mods', 'blockhistory'), false)), dir: path.relative(ROOT, path.join(SERVER_DIR, 'mods', 'blockhistory')) });
   // 减掉的必须是**真那些世界目录**：以前写死 'world'，别人 level-name 叫别的（或多世界、世界放在上一级）时减不掉，
   // 就等于把整个世界又算进"服务端程序文件"一遍 —— 数字看着正常，其实翻倍。
-  // 现在直接把世界子树跳过，不再"整棵加完再减"。
+  // 现在直接把世界子树跳过，不再"整棵加完再减"。这一项实测 77ms（libraries 那几千个小文件），
+  // 与预热清单里已有的 size 项同量级，保留同步实现；最贵的世界树已经改成分片异步。
   const skip = new Set(worldPaths.map(w => path.resolve(w)));
-  add('服务端程序文件（libraries / 启动器 / 配置）', SERVER_DIR, p => dirSizeSkip(p, skip));
+  await add('服务端程序文件（libraries / 启动器 / 配置）', SERVER_DIR, p => dirSizeSkip(p, skip));
   // 客户端整合包：按配置/探测到的目录列。以前写死 ROOT 下那个中文目录名，换个人的装法就永远显示 0 字节。
   if (CLIENT_PACK_MODS.length) {
-    for (const md of CLIENT_PACK_MODS) add('客户端整合包 · ' + path.basename(path.dirname(md)), path.dirname(md), p => dirSize(p, false));
+    for (const md of CLIENT_PACK_MODS) await add('客户端整合包 · ' + path.basename(path.dirname(md)), path.dirname(md), p => dirSize(p, false));
   } else items.push({ label: '客户端整合包', bytes: 0, dir: '（clientPackDirs 没配，根目录下也没找到带 jar 的 mods/）' });
   let mrp = '', mrpSize = 0;
   try {
@@ -7002,11 +7082,11 @@ function diskReportRaw() {
     }
   } catch (e) {}
   items.push({ label: '整合包 mrpack', bytes: mrpSize, dir: mrp || '（根目录下没有 .mrpack）' });
-  add('自带 JRE', path.join(ROOT, 'tools'), p => dirSize(p, false));
+  await add('自带 JRE', path.join(ROOT, 'tools'), p => dirSize(p, false));
   const total = items.reduce((t, x) => t + (x.sub ? 0 : Math.max(0, x.bytes)), 0);
   const ds = diskSpaceInfo(DISK_ROOT);
   return { items: items.sort((a, b) => b.bytes - a.bytes).map(x => ({ ...x, MB: kb(x.bytes) / 1024 })), total,
-    dFreeGB: ds.dFreeGB, dTotalGB: ds.dTotalGB };
+    dFreeGB: ds.dFreeGB, dTotalGB: ds.dTotalGB, at: Date.now() };
 }
 // ---- 备份可用性校验：用 tar -tzf 看里面到底有没有关键文件 ----
 async function verifyBackup(file) {
@@ -7537,7 +7617,7 @@ function securityChecks() {
   try {
     const ri = realIpStatus();
     if (ri.likelyProxy)
-      add('high', '内网穿透下所有人显示同一个 IP', '最近日志里的来源地址全是 127.0.0.1（或本机回环）：IP 封禁会误伤所有人，访问记录也分不清谁是谁。',
+      add('high', '最近日志来源全是回环地址（真实 IP 可能未生效）', '最近日志里的来源地址全是 127.0.0.1（或本机回环），且真实 IP 转发当前未启用：此时 IP 封禁会误伤所有人，访问记录也分不清谁是谁。如果日志是重启前留下的，有玩家重新连接后再看。',
         '去「进程/穿透」页启用真实 IP（Paper 内置 / NeoForge/Fabric 模组装 HAProxyCompat）', '', null, false);
     else if (ri.mode === 'unsupported' && ri.recentIps.length)
       add('mid', '这个服务端类型没有原生真实 IP 支持', '当前是 ' + ri.kindLabel + '：纯原版/Spigot/Bukkit 没有 PROXY protocol。要让穿透后看到真实 IP，需要换 Paper、加代理或使用网络层方案。',
