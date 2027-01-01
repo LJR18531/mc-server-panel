@@ -11,6 +11,8 @@
   ],
   "startCommand": "",
   "javaXmx": "4G",
+  "backupKeep": 6,
+  "logKeep": 5,
   "title": "MC 服务器管理面板",
   "serverVersion": "",
   "assetJar": "",
@@ -22,5 +24,7 @@
   "_autoRebuildAssets": "装完 / 回滚 / 删除 / 启停模组后是否自动重建物品库，默认 true。只读模组 jar、写 panel/item-assets，不碰服务端文件；批量安装只排一轮，构建中再装会排到结束后补一轮。可用 MC_PANEL_AUTO_ASSETS=0 临时关闭，网页模组页也能开关。",
   "_extraHosts": "只有把 host 改成 0.0.0.0 从别的主机访问时才需要：把你实际打开的主机名/域名写进来（挡 DNS 重绑定）。不带端口默认补成上面 port 那个端口。",
   "_startCommand": "点「启动服务器」跑什么。留空则依次试 start.bat / start.sh / run.sh，再试认启动 jar；都认不出会如实告诉你认不出（不瞎猜）。例：\"java -Xmx8G -jar server.jar nogui\"",
-  "_serverVersion": "自动探测不到游戏版本（新装还没启动过）时手填，如 26.3 / 1.21.4；只影响模组搜索与安装前校验，不改服务端文件。每台服在 servers.json 里各记一份，切换时不会串。"
+  "_serverVersion": "自动探测不到游戏版本（新装还没启动过）时手填，如 26.3 / 1.21.4；只影响模组搜索与安装前校验，不改服务端文件。每台服在 servers.json 里各记一份，切换时不会串。",
+  "_backupKeep": "未锁定的 world-*.tar.gz 自动保留份数（1–50，默认 6）。锁定备份不占名额；网页「备份 → 自动保留策略」改了立即生效。",
+  "_logKeep": "旧日志清理保留份数（1–100，默认 5）；latest.log / debug.log 永远保留。网页「备份 → 自动保留策略」改了立即生效。"
 }

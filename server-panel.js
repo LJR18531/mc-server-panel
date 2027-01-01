@@ -66,6 +66,13 @@ function loadCfg() {
   src.extraWorldDirs = xwF.length ? 'panel.config.json' : xwE.length ? '环境变量 MC_PANEL_EXTRA_WORLDS' : '自动发现（扫同级与 worlds/ 子树）';
   src.skipWorldDirs = swF.length ? 'panel.config.json' : swE.length ? '环境变量 MC_PANEL_SKIP_WORLDS' : '没排除（凡含 level.dat 的目录都算世界）';
   src.title = f.title ? 'panel.config.json' : '默认标题';
+  const keepNum = (v, def, max) => {
+    if (v == null || typeof v === 'boolean') return def;
+    const s = String(v).trim();
+    if (!/^\d+$/.test(s)) return def;
+    const n = Number(s);
+    return Number.isSafeInteger(n) && n >= 1 && n <= max ? n : def;
+  };
   return {
     serverDir: resolved,
     // 自动探测不到，或探测结果和用户实际想搜的版本不一致时，显式写这一项。
@@ -103,6 +110,10 @@ function loadCfg() {
     // 所以先看配置，没配再按平台猜现成脚本，最后才退化成 java -jar（见 serverStartPlan）
     startCommand: f.startCommand || process.env.MC_PANEL_START || '',
     javaXmx: f.javaXmx || process.env.MC_PANEL_XMX || '4G',
+    // 保留策略：未锁定的 tar.gz 只留最近 backupKeep 份（1–50，默认 6），
+    // 旧日志清理保留最近 logKeep 份（1–100，默认 5）。留空/非法时回默认值。
+    backupKeep: keepNum(f.backupKeep, 6, 50),
+    logKeep: keepNum(f.logKeep, 5, 100),
     // 自动开浏览器：默认**只在首次运行**开一次。已经配好的服务器每次重启都抢一个标签页，
     // 用户正在别的网页干活时会凭空冒出一个面板页（这是真实抱怨，不是假想）。
     // 想每次开：配置写 "openBrowser": true 或 MC_PANEL_OPEN_BROWSER=1；想彻底关：false 或 MC_PANEL_NO_BROWSER=1。
@@ -133,7 +144,8 @@ function loadCfg() {
       extraWorldDirs: Array.isArray(f.extraWorldDirs) ? f.extraWorldDirs.join(';') : String(f.extraWorldDirs || ''),
       skipWorldDirs: Array.isArray(f.skipWorldDirs) ? f.skipWorldDirs.join(';') : String(f.skipWorldDirs || ''),
       serverVersion: f.serverVersion || '',
-      title: f.title || '', startCommand: f.startCommand || '', javaXmx: f.javaXmx || '' },
+      title: f.title || '', startCommand: f.startCommand || '', javaXmx: f.javaXmx || '',
+      backupKeep: f.backupKeep != null ? String(f.backupKeep) : '', logKeep: f.logKeep != null ? String(f.logKeep) : '' },
     src
   };
 }
@@ -3035,7 +3047,7 @@ async function restartServer(reason) {
     return { ok: false, why: e.message || String(e) };
   }
 }
-// 定时任务用的旧日志清理：和 /api/cleanup 同一筛选口径（latest.log / debug.log 不动，只留最近 5 个旧日志），
+// 定时任务用的旧日志清理：和 /api/cleanup 同一筛选口径（latest.log / debug.log 不动，只留最近 logKeep 个旧日志），
 // 但只在用户显式创建「清理旧日志」任务时执行，不需要再点一次确认。返回错误不抛，让 runJob 里记到 lastError。
 function cleanOldLogsNow() {
   const out = { removed: 0, files: [], failed: '', error: '' };
@@ -3052,7 +3064,7 @@ function cleanOldLogsNow() {
       } catch (e2) {}
     }
     list.sort((a, b) => b.t - a.t);
-    for (const x of list.slice(5)) {
+    for (const x of list.slice(logKeepN())) {
       try { fs.unlinkSync(path.join(d, x.f)); out.files.push(x.f); }
       catch (e2) { out.failed += x.f + '：' + e2.message + ' '; }
     }
@@ -4559,6 +4571,14 @@ async function gitPrune(keep) {
 // 排除规则两边一致 —— session.lock 被服务端独占（bsdtar 撞上会整个失败），
 // world/.git 里已经是 FastBack 自己的快照，别再往包里塞一份。
 const ZIP_KEEP = 6;
+function backupKeepN() {
+  try { const n = Math.round(Number(CFG && CFG.backupKeep)); return Number.isFinite(n) && n >= 1 && n <= 50 ? n : ZIP_KEEP; }
+  catch (e) { return ZIP_KEEP; }
+}
+function logKeepN() {
+  try { const n = Math.round(Number(CFG && CFG.logKeep)); return Number.isFinite(n) && n >= 1 && n <= 100 ? n : 5; }
+  catch (e) { return 5; }
+}
 function stampTs(d) {
   const p = n => String(n).padStart(2, '0');
   return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
@@ -4573,10 +4593,12 @@ function trimOldZips() {
   let list = [];
   try { list = fs.readdirSync(BACKUP_DIR).filter(f => /^world-\d{8}-\d{6}\.tar\.gz$/.test(f)).sort(); } catch (e) { return 0; }
   // 只认这一种文件名形状：备份目录里手工放的东西、别的工具做的包一律不碰。
-  // 带 locked:true 的备份是用户点名保护的：不占"未锁定保留最近 6 份"的名额，自动清理永远跳过它。
+  // 带 locked:true 的备份是用户点名保护的：不占"未锁定保留最近 N 份"的名额，自动清理永远跳过它。
+  // N 来自保留策略 backupKeep（默认 6，可在「备份」页修改）。
   const unlocked = list.filter(f => !zipBackupMeta(f).locked);
+  const keep = backupKeepN();
   let n = 0;
-  for (const f of unlocked.slice(0, Math.max(0, unlocked.length - ZIP_KEEP))) {
+  for (const f of unlocked.slice(0, Math.max(0, unlocked.length - keep))) {
     try { fs.unlinkSync(path.join(BACKUP_DIR, f)); n++; } catch (e) {}
     try { fs.unlinkSync(path.join(BACKUP_DIR, f + '.json')); } catch (e) {}   // 清单跟着包走，别留孤儿
   }
@@ -8580,7 +8602,7 @@ async function buildReport() {
     const m = raw.match(/(\d{4})-(\d{2})-(\d{2})[_ ](\d{2})[:.-](\d{2})[:.-](\d{2})/);
     return m ? m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6] : (raw || '（无）');
   };
-  L.push('  FastBack 快照 ' + sn.length + ' 份 · tar.gz ' + cachedZipBackups().length + ' 份（FastBack 每个世界保留 6 份、tar.gz 保留 6 份）· BlockHistory ' + sz.bhMB + ' MB');
+  L.push('  FastBack 快照 ' + sn.length + ' 份 · tar.gz ' + cachedZipBackups().length + ' 份（FastBack 每个世界保留 6 份、tar.gz 未锁定保留 ' + backupKeepN() + ' 份）· BlockHistory ' + sz.bhMB + ' MB');
   L.push('  最近快照：' + (sn.length ? fmtSnap(sn[sn.length - 1]) : '（无）') +
     ' · 最近一次备份校验：' + (DRILL_LAST.at ? (DRILL_LAST.ok ? '通过' : '失败') + '（' + new Date(DRILL_LAST.at).toLocaleString('zh-CN', { hour12: false }) + '）' : '还没跑过'));
   L.push('');
@@ -8803,7 +8825,7 @@ function assetLimited(ip) {
   arr.push(now);
   return false;
 }
-const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/backups/protect': 30, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/notes': 40, '/api/notes/import': 10, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
+const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/backups/protect': 30, '/api/backups/delete': 30, '/api/retention': 30, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/notes': 40, '/api/notes/import': 10, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
   '/api/servers': 20, '/api/setup/rcon': 5, '/api/setup/scan': 10, '/api/rcon/plugin': 3, '/api/runtime': 20, '/api/realip/enable': 5, '/api/realip/mod': 3,
   '/api/modmarket/stage': 6, '/api/modmarket/key': 10, '/api/crash/analyze': 30, '/api/mod/updates/apply': 4,
   '/api/pq/create': 3, '/api/pq/unlock': 6, '/api/pq/lock': 20, '/api/pq/rotate-token': 3, '/api/pq/backup/encrypt': 4,
@@ -11776,6 +11798,7 @@ WantedBy=multi-user.target
 
     if (u.pathname === '/api/cleanup' && req.method === 'POST') {
       const b = await readBody(req);
+      const keepN = logKeepN();
       const gone = [];
       let doomed = [], files = 0, err = '';
       try {
@@ -11794,11 +11817,11 @@ WantedBy=multi-user.target
         }
         list.sort((a, b2) => b2.t - a.t);
         files = list.length;
-        doomed = list.slice(5);
+        doomed = list.slice(keepN);
         // 和面板里其它删东西的入口一样：先给预览，确认了才动手（以前是点一下就删，连"要删哪些"都不看）
         if (b.confirm !== true) return send(200, { dryRun: true, willRemove: doomed.length,
-          bytes: doomed.reduce((t, x) => t + x.bytes, 0), files: doomed.map(x => x.f), kept: Math.min(5, list.length), total: files,
-          note: '只留最近 5 个旧日志，其余 ' + doomed.length + ' 个会删掉（latest.log / debug.log 永远不动）。确认后才会真删。' });
+          bytes: doomed.reduce((t, x) => t + x.bytes, 0), files: doomed.map(x => x.f), kept: Math.min(keepN, list.length), keep: keepN, total: files,
+          note: '只留最近 ' + keepN + ' 个旧日志，其余 ' + doomed.length + ' 个会删掉（latest.log / debug.log 永远不动）。确认后才会真删。' });
         for (const x of doomed) { try { fs.unlinkSync(path.join(d, x.f)); gone.push(x.f); } catch (e2) { err += x.f + '：' + e2.message + ' '; } }
       } catch (e) {
         // 这条以前是整个块套一个 catch(e){}：日志目录读不到 / 文件被占用时，接口照样回 {removed:0,files:[]}，
@@ -11810,7 +11833,7 @@ WantedBy=multi-user.target
         + (err ? ' · 有删不掉的：' + err.slice(0, 120) : ''));
       memoClear('lag');
       return send(200, { removed: gone.length, files: gone, failed: err ? err.trim() : '',
-        note: gone.length || err ? '' : '本来就没有超出"最近 5 个"的旧日志（当前 ' + files + ' 个），这次一个都没动' });
+        note: gone.length || err ? '' : '本来就没有超出"最近 ' + keepN + ' 个"的旧日志（当前 ' + files + ' 个），这次一个都没动' });
     }
 
     // ---------- 多服务器 / 首次配置 ----------
@@ -12258,6 +12281,43 @@ WantedBy=multi-user.target
       if (!set.startCommand && process.env.MC_PANEL_START) note = '已清空 startCommand，当前回退到环境变量 MC_PANEL_START。';
       else if (!set.javaXmx && process.env.MC_PANEL_XMX) note = '已清空 javaXmx，当前回退到环境变量 MC_PANEL_XMX。';
       return send(200, Object.assign({ ok: true, note }, launchState()));
+    }
+    if (u.pathname === '/api/retention') {
+      const retState = () => ({
+        backupKeep: backupKeepN(), logKeep: logKeepN(),
+        defaults: { backupKeep: ZIP_KEEP, logKeep: 5 },
+        fileBackupKeep: (CFG.file && CFG.file.backupKeep) || '',
+        fileLogKeep: (CFG.file && CFG.file.logKeep) || '',
+        writable: cfgWritable(),
+        note: '保存后立即生效：未锁定的 tar.gz 只保留最近 N 份，旧日志清理保留最近 M 份；调小上限不会立刻删除已有的旧备份。'
+      });
+      if (req.method === 'GET') return send(200, retState());
+      if (req.method !== 'POST') return send(405, { error: 'GET or POST only' });
+      const b = await readBody(req);
+      const hasB = Object.prototype.hasOwnProperty.call(b, 'backupKeep');
+      const hasL = Object.prototype.hasOwnProperty.call(b, 'logKeep');
+      if (!hasB && !hasL) return send(400, { error: '要带 backupKeep 或 logKeep' });
+      const set = {}, del = [];
+      for (const spec of [['backupKeep', hasB, 50, '备份保留份数'], ['logKeep', hasL, 100, '旧日志保留份数']]) {
+        const k = spec[0], has = spec[1], max = spec[2], label = spec[3];
+        if (!has) continue;
+        const raw = b[k];
+        if (raw === '' || raw === null) { del.push(k); continue; }
+        if (typeof raw === 'boolean' || (typeof raw !== 'number' && typeof raw !== 'string'))
+          return send(400, { error: label + '（' + k + '）要是 1–' + max + ' 的整数' });
+        const s = String(raw).trim();
+        if (!/^\d+$/.test(s)) return send(400, { error: label + '（' + k + '）要是 1–' + max + ' 的整数（现在是「' + s.slice(0, 16) + '」）' });
+        const n = Number(s);
+        if (!Number.isSafeInteger(n) || n < 1 || n > max) return send(400, { error: label + '（' + k + '）要在 1 到 ' + max + ' 之间（现在是 ' + n + '）' });
+        set[k] = n;
+      }
+      if (!cfgWritable()) return send(400, { error: '配置文件写不动（只读盘或权限不够）。可以手动编辑：' + CONFIG_F });
+      try { savePanelCfgFile(set, del); } catch (e) { return send(500, { error: '写配置失败：' + e.message }); }
+      if (hasB) { CFG.backupKeep = set.backupKeep || ZIP_KEEP; if (CFG.file) CFG.file.backupKeep = set.backupKeep ? String(set.backupKeep) : ''; }
+      if (hasL) { CFG.logKeep = set.logKeep || 5; if (CFG.file) CFG.file.logKeep = set.logKeep ? String(set.logKeep) : ''; }
+      memoClear('zip');
+      audit('panel', '保留策略已改：未锁定 tar.gz 保留 ' + backupKeepN() + ' 份，旧日志保留 ' + logKeepN() + ' 份');
+      return send(200, Object.assign({ ok: true, note: '已保存并立即生效；调小上限不会立刻删除已有的旧备份，下次打包或清理时才按新上限回收。' }, retState()));
     }
     if (u.pathname === '/api/files') {
       const files = listConfigEntries().map(f => ({ rel: f.rel, size: f.size, mtime: f.mtime }));
@@ -12748,6 +12808,31 @@ WantedBy=multi-user.target
         + (hasNote ? ' 备注：' + (meta.note || '（清空）') : ''));
       return send(200, { ok: true, file: f, locked: !!meta.locked, note: meta.note || '', lockedAt: +meta.lockedAt || 0 });
     }
+    if (u.pathname === '/api/backups/delete' && req.method === 'POST') {
+      const b = await readBody(req);
+      const f = String(b.file || '');
+      if (!/^world-\d{8}-\d{6}\.tar\.gz$/.test(f) || f.includes('..'))
+        return send(400, { error: '只能删除本面板产出的 world-YYYYMMDD-HHMMSS.tar.gz 整包备份' });
+      const abs = path.join(BACKUP_DIR, f);
+      let st = null;
+      try { st = fs.lstatSync(abs); } catch (e) {}
+      if (!st || !st.isFile()) return send(404, { error: '没有这份备份：' + f });
+      if (zipBackupMeta(f).locked) return send(409, { error: '这是锁定的备份，先解锁再删（锁定就是防止误删）' });
+      if (b.confirm !== true) return send(400, { error: '要带 confirm:true 才会真删' });
+      if (ZIP_BUSY) return send(409, { error: '正在打包整包备份，等这一轮结束再删' });
+      if (DRILL_BUSY) return send(409, { error: '正在做恢复演练，等它结束再删（演练正在读备份包）' });
+      try { fs.unlinkSync(abs); } catch (e) { return send(500, { error: '删除失败：' + e.message }); }
+      let sideWarn = '';
+      try { fs.unlinkSync(abs + '.json'); } catch (e) { if (e.code !== 'ENOENT') sideWarn = '清单文件没删掉：' + e.message; }
+      try {
+        if (Array.isArray(DRILL_LAST.verified)) DRILL_LAST.verified = DRILL_LAST.verified.filter(x => x !== f);
+        if (Array.isArray(DRILL_LAST.failed)) DRILL_LAST.failed = DRILL_LAST.failed.filter(x => x !== f);
+        if (typeof saveDrill === 'function') saveDrill();
+      } catch (e) {}
+      memoClear('zip');
+      audit('panel', '删除整包备份 ' + f + (sideWarn ? '（' + sideWarn.slice(0, 100) + '）' : ''));
+      return send(200, { ok: true, file: f, note: '已删除备份 ' + f + (sideWarn ? '（' + sideWarn + '）' : '') });
+    }
     // 把文件拉到自己电脑上（异地存一份才真防误删；日志/崩溃报告则是为了出门也能看）。
     // 三个目录各自一套文件名白名单，绝不允许越出所在目录。
     if (u.pathname === '/api/download') {
@@ -12819,10 +12904,11 @@ WantedBy=multi-user.target
         if (ZIP_BUSY) return send(409, { error: '已经有一轮整包备份在跑，这次没有开始（刚才的 save-all 不算，没有写任何备份文件）' });
         // 打包是后台跑的，审计要在"确认要打包了"之后再写，别给"备份 undefined"留痕；
         // 结果落到 zipResult，下一次「备份」页轮询时带出来
-        audit('panel', '备份 zip（tar.gz 打包，保留最新 ' + ZIP_KEEP + ' 份）' + (zipWarn ? ' · ' + zipWarn.slice(0, 120) : ''));
+        const keepN = backupKeepN();
+        audit('panel', '备份 zip（tar.gz 打包，未锁定保留最新 ' + keepN + ' 份）' + (zipWarn ? ' · ' + zipWarn.slice(0, 120) : ''));
         backupZipNow().then(s => { zipResult = (zipWarn ? '注意：' + zipWarn + ' ' : '') + s; memoClear(); })
           .catch(e => { zipResult = 'BACKUP_FAILED ' + (e && e.message || String(e)); memoClear(); });
-        return send(200, { out: '已开始打包（约 10-40 秒），完成后出现在下面列表，只保留最新 ' + ZIP_KEEP + ' 份', warn: zipWarn });
+        return send(200, { out: '已开始打包（约 10-40 秒），完成后出现在下面列表，未锁定的只保留最新 ' + keepN + ' 份', warn: zipWarn });
       }
       return send(400, { error: '未知类型' });
     }

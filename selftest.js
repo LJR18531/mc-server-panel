@@ -7328,7 +7328,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       fs.writeFileSync(path.join(dir, files[1] + '.json'), JSON.stringify({ locked: true }));
       fs.writeFileSync(path.join(dir, files[4] + '.json'), JSON.stringify({ note: '周目结束' }));
       const cx = { fs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
-      vm.runInContext(grab(src, 'zipBackupMeta') + '\n' + grab(src, 'trimOldZips') + '\n' + grab(src, 'zipBackups'), vm.createContext(cx));
+      vm.runInContext(grab(src, 'backupKeepN') + '\n' + grab(src, 'zipBackupMeta') + '\n' + grab(src, 'trimOldZips') + '\n' + grab(src, 'zipBackups'), vm.createContext(cx));
       const dropped = cx.trimOldZips();
       const kept = (name, i) => fs.existsSync(path.join(dir, name[i]));
       const zips = cx.zipBackups();
@@ -7401,7 +7401,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       }
       let memoCalls = 0;
       const cx = { fs, path, SERVER_DIR: srv, audit() {}, memoClear() { memoCalls++; } };
-      vm.runInContext(grab('cleanOldLogsNow'), vm.createContext(cx));
+      vm.runInContext(grab('logKeepN') + '\n' + grab('cleanOldLogsNow'), vm.createContext(cx));
       const r1 = cx.cleanOldLogsNow();
       const names = r1.files.slice().sort().join(',');
       const keptSys = fs.existsSync(path.join(logs, 'latest.log')) && fs.existsSync(path.join(logs, 'debug.log'));
@@ -7426,6 +7426,125 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       page.text.includes('清理旧日志（保留最近 5 份）') &&
       page.text.includes('const JACT={') && page.text.includes("cleanlogs:'清理旧日志'"),
     'lcmd/lxmx/saveLaunchCfg/loadLaunchCfg + setBackLock/setBackNote/protect + searchAuditSoon/exportAudit + cleanlogs 选项与中文标签');
+
+  // ---------- 2027-01-02：可配置保留策略、备份筛选/删除 ----------
+  {
+    let kOk = false, kDetail = '';
+    try {
+      const vm = require('vm');
+      const grab = name => {
+        const i = src.indexOf('function ' + name + '(');
+        if (i < 0) throw new Error('找不到 ' + name);
+        let d = 0, j = src.indexOf('{', i);
+        for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) return src.slice(i, k + 1); } }
+        throw new Error(name + ' 没闭合');
+      };
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-keep-'));
+      const files = [];
+      for (let i = 1; i <= 6; i++) {
+        const f = 'world-2026020' + i + '-000000.tar.gz';
+        files.push(f); fs.writeFileSync(path.join(dir, f), 'x' + i);
+        fs.writeFileSync(path.join(dir, f + '.json'), JSON.stringify({ worlds: [{ label: 'world' + i }] }));
+      }
+      fs.writeFileSync(path.join(dir, files[0] + '.json'), JSON.stringify({ locked: true, note: '保底', worlds: [{ label: 'world1' }] }));
+      const cx = { fs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, CFG: { backupKeep: 2 }, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
+      vm.runInContext(grab('backupKeepN') + '\n' + grab('zipBackupMeta') + '\n' + grab('trimOldZips') + '\n' + grab('zipBackups'), vm.createContext(cx));
+      const dropped = cx.trimOldZips();
+      const zips = cx.zipBackups();
+      const kept = i => fs.existsSync(path.join(dir, files[i]));
+      kOk = dropped === 3 && kept(0) && !kept(1) && !kept(2) && !kept(3) && kept(4) && kept(5) &&
+        !fs.existsSync(path.join(dir, files[1] + '.json')) && !fs.existsSync(path.join(dir, files[2] + '.json')) &&
+        zips.length === 3 && (zips.find(z => z.file === files[0]) || {}).locked === true &&
+        (zips.find(z => z.file === files[4]) || {}).locked === false &&
+        (zips.find(z => z.file === files[4]) || {}).worlds[0] === 'world5';
+      kDetail = '删=' + dropped + ' 留=' + zips.map(z => z.file.slice(-22, -7)).join(',');
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    } catch (e) { kDetail = '抛错 ' + e.message; }
+    ok('保留策略 backupKeep 生效：未锁定只留最近 2 份，锁定的仍不删不占名额，随包清单仍读得出世界', kOk, kDetail);
+  }
+  {
+    let lkOk = false, lkDetail = '';
+    try {
+      const vm = require('vm');
+      const grab = name => {
+        const i = src.indexOf('function ' + name + '(');
+        let d = 0, j = src.indexOf('{', i);
+        for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) return src.slice(i, k + 1); } }
+        return '';
+      };
+      const srv = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-logkeep-'));
+      const logs = path.join(srv, 'logs'); fs.mkdirSync(logs, { recursive: true });
+      fs.writeFileSync(path.join(logs, 'latest.log'), 'live'); fs.writeFileSync(path.join(logs, 'debug.log'), 'dbg');
+      const olds = [];
+      for (let i = 1; i <= 5; i++) {
+        const f = '2026-02-0' + i + '-1.log'; olds.push(f);
+        const p = path.join(logs, f); fs.writeFileSync(p, f);
+        const t = new Date(1700000100000 + i * 10000); fs.utimesSync(p, t, t);
+      }
+      const cx = { fs, path, SERVER_DIR: srv, CFG: { logKeep: 2 }, audit() {}, memoClear() {} };
+      vm.runInContext(grab('logKeepN') + '\n' + grab('cleanOldLogsNow'), vm.createContext(cx));
+      const r = cx.cleanOldLogsNow();
+      const names = (r.files || []).slice().sort().join(',');
+      const keptNew = olds.slice(3).every(f => fs.existsSync(path.join(logs, f)));
+      const keptSys = fs.existsSync(path.join(logs, 'latest.log')) && fs.existsSync(path.join(logs, 'debug.log'));
+      lkOk = r.removed === 3 && names === '2026-02-01-1.log,2026-02-02-1.log,2026-02-03-1.log' && keptNew && keptSys;
+      lkDetail = '删=' + r.removed + ' [' + names + '] 新日志=' + keptNew + ' latest/debug=' + keptSys;
+      try { fs.rmSync(srv, { recursive: true, force: true }); } catch (e) {}
+    } catch (e) { lkDetail = '抛错 ' + e.message; }
+    ok('保留策略 logKeep 生效：cleanOldLogsNow 只留最近 2 份旧日志，更旧的全部删掉，latest/debug 不碰', lkOk, lkDetail);
+  }
+  {
+    let rOk = false, rDetail = '';
+    try {
+      const g = await req({ path: '/api/retention', headers: A });
+      const gj = jsonOf(g) || {};
+      const bads = [['b0', { backupKeep: 0 }], ['b51', { backupKeep: 51 }], ['bDec', { backupKeep: '2.5' }],
+        ['bTxt', { backupKeep: 'abc' }], ['bBool', { backupKeep: true }], ['l0', { logKeep: 0 }], ['l101', { logKeep: 101 }], ['empty', {}]];
+      const codes = [];
+      for (const [name, body] of bads) {
+        const x = await req({ method: 'POST', path: '/api/retention', headers: A }, body);
+        codes.push(name + '=' + x.status);
+      }
+      const allBad = codes.every(x => /\=400$/.test(x));
+      rOk = g.status === 200 && Number.isInteger(gj.backupKeep) && gj.backupKeep >= 1 && gj.backupKeep <= 50 &&
+        Number.isInteger(gj.logKeep) && gj.logKeep >= 1 && gj.logKeep <= 100 &&
+        gj.defaults && gj.defaults.backupKeep === 6 && gj.defaults.logKeep === 5 &&
+        typeof gj.writable === 'boolean' && allBad;
+      rDetail = 'GET=' + g.status + ' backupKeep=' + gj.backupKeep + ' logKeep=' + gj.logKeep + ' · ' + codes.join(' ');
+    } catch (e) { rDetail = '抛错 ' + e.message; }
+    ok('保留策略接口：GET 回当前备份/日志保留份数与默认值；0/超上限/小数/非数字/布尔/空请求全部 400 不写盘', rOk, rDetail);
+  }
+  {
+    let dOk = false, dDetail = '';
+    try {
+      const bg = await req({ path: '/api/backups', headers: A });
+      const bj = jsonOf(bg) || {};
+      const unlocked = (bj.zips || []).find(z => !z.locked);
+      const badName = await req({ method: 'POST', path: '/api/backups/delete', headers: A }, { file: '../x.tar.gz', confirm: true });
+      const missing = await req({ method: 'POST', path: '/api/backups/delete', headers: A }, { file: 'world-20991231-235959.tar.gz', confirm: true });
+      let noConfirm = { status: 200 }, still = true;
+      if (unlocked) {
+        noConfirm = await req({ method: 'POST', path: '/api/backups/delete', headers: A }, { file: unlocked.file });
+        const bg2 = await req({ path: '/api/backups', headers: A });
+        still = ((jsonOf(bg2) || {}).zips || []).some(z => z.file === unlocked.file);
+      }
+      const seg = src.slice(src.indexOf("u.pathname === '/api/backups/delete'"), src.indexOf("u.pathname === '/api/download'"));
+      dOk = badName.status === 400 && missing.status === 404 && (!unlocked || (noConfirm.status === 400 && still)) &&
+        /ZIP_BUSY/.test(seg) && /DRILL_BUSY/.test(seg) && /b\.confirm !== true/.test(seg);
+      dDetail = '坏名=' + badName.status + ' 不存在=' + missing.status + (unlocked ? ' 未确认=' + noConfirm.status + ' 仍存在=' + still : ' 无未锁定备份');
+    } catch (e) { dDetail = '抛错 ' + e.message; }
+    ok('备份删除接口护栏：非法文件名 400、不存在 404、未带 confirm:true 不删（备份仍在）、打包/演练中拒绝删除', dOk, dDetail);
+  }
+  ok('本轮新增界面接线完整：保留策略卡片、备份筛选与删除按钮、任务模板动态份数',
+    ['id="bkkeep"', 'id="lgkeep"', 'onclick="saveRetention()"', 'onclick="loadRetention()"', "api('/api/retention')",
+      'id="bkq"', 'id="bklockonly"', 'oninput="renderBackTable()"', 'onchange="renderBackTable()"',
+      'function renderBackTable()', 'function delBackup(', "post('/api/backups/delete'", 'onclick="delBackup(',
+      'disabled title="先解锁才能删除"', 'function paintJobPresets()', 'paintJobPresets();'
+    ].every(s => page.text.includes(s)) &&
+    page.text.includes('back:()=>{loadRetention();loadBack();') &&
+    page.text.includes('jobs:()=>{loadJobsUI();loadRetention();}') &&
+    page.text.includes("document.querySelector('#jact option[value=\"cleanlogs\"]')"),
+    'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 动态更新 cleanlogs 模板');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

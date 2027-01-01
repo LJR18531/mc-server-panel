@@ -1543,9 +1543,20 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <div class="row"><button class="b go" onclick="bk('fastback')">FastBack 增量快照（快）</button>
   <button class="b" onclick="bk('zip',this)">打包 tar.gz 到 backups\（10-40 秒）</button>
   <button class="b" onclick="bk('prune')">清理旧快照 + 回收磁盘</button></div>
-  <p class="hint">FastBack 存在 <code>server\world\.git</code>，和世界同生共死，只留 6 份，每次关服自动存一份；tar.gz 存在 <code>backups\</code>，用于世界目录整个没了的灾难恢复，未锁定的也只留最新 6 份，锁定的备份永久保留、不占保留名额（重要节点可在下面表格里点「锁定」，顺手写条备注）。</p>
+  <p class="hint">FastBack 存在 <code>server\world\.git</code>，和世界同生共死，只留 6 份，每次关服自动存一份；tar.gz 存在 <code>backups\</code>，用于世界目录整个没了的灾难恢复，未锁定的只留最新 <span class="bkkeepn">6</span> 份（可在下面「自动保留策略」里改），锁定的备份永久保留、不占保留名额（重要节点可在下面表格里点「锁定」，顺手写条备注）。</p>
   <pre id="bkout" style="display:none"></pre></div>
- <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-folder"></use></svg> 现有备份</h2><div class="row"><button class="b" onclick="loadBack()">刷新</button></div><div id="bks" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg> 自动保留策略</h2>
+  <div class="row">
+   <label class="hint" style="margin:0">未锁定的 tar.gz 保留 <input id="bkkeep" type="number" min="1" max="50" step="1" style="width:84px"> 份</label>
+   <label class="hint" style="margin:0">旧日志保留最近 <input id="lgkeep" type="number" min="1" max="100" step="1" style="width:84px"> 份</label>
+   <button class="b go" onclick="saveRetention()">保存保留策略</button>
+   <button class="b" onclick="loadRetention()">刷新</button>
+   <span class="hint" id="retnote"></span></div>
+  <p class="hint">保存后立即生效，不用重启面板。调小上限不会立刻删除已有旧备份，下一次打包或清理时才按新上限回收；锁定的备份永远不删、也不占未锁定名额。FastBack 快照仍按每个世界固定保留 6 份。留空保存 = 恢复默认（备份 <span class="bkkeepn">6</span> 份 / 日志 <span class="lgkeepn">5</span> 份）。</p></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-folder"></use></svg> 现有备份</h2><div class="row"><button class="b" onclick="loadBack()">刷新</button>
+   <input id="bkq" placeholder="筛选文件名或备注…" style="width:220px" oninput="renderBackTable()">
+   <label class="hint" style="margin:0"><input type="checkbox" id="bklockonly" onchange="renderBackTable()" style="vertical-align:-2px"> 只看锁定</label>
+   <span class="hint" id="bksmeta"></span></div><div id="bks" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg> 备份能不能真恢复出来（逐份拆开看内容）</h2>
   <div class="row"><select id="vfSel" style="min-width:280px"><option value="">选一份 tar.gz…</option></select>
   <button class="b go" onclick="verifyB()">校验这份</button>
@@ -2395,7 +2406,7 @@ async function refreshAlertsLive() {
   } catch (e) {}
 }
 every(15000, refreshAlertsLive);
-const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadBack();loadDisk();restoreDoc();loadDrill();},jobs:loadJobsUI,gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
+const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadRetention();loadBack();loadDisk();restoreDoc();loadDrill();},jobs:()=>{loadJobsUI();loadRetention();},gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
  // 模组页先出安装卡和已装列表；指纹要逐个读 60 个 jar，健康扫描要重扫日志，都推迟到首屏画完之后。
  // 这是 3.40 的性能优化：打开模组页先看得到东西，再让重活在后排跑。
 LOADERS.mod=()=>{loadMods();loadMarketStatus();loadParity();loadDp();loadAssets();
@@ -2916,8 +2927,8 @@ async function loadLog(){try{const r=await api('/api/log?n='+$('ln').value+'&f='
 async function cleanLogs(){
  let p;try{p=await post('/api/cleanup',{})}catch(e){return toast(e.message,'err')}
  if(!p.dryRun)return toast('没拿到预览，已取消','err');
- if(!p.willRemove)return toast('没有需要删的：旧日志只有 '+(p.files||[]).length+' 个，没超过保留数');
- if(!confirm('清理旧日志？\n\n要删掉 '+p.willRemove+' 个（约 '+Math.round((p.bytes||0)/1024)+' KB），只留最近 5 个滚动过的旧文件，\n正在写的 latest.log / debug.log 永远不动。\n\n要删的文件：\n'+(p.files||[]).map(f=>'  · '+f).join('\n')+'\n\n已经删掉的找不回来。确认执行？'))return;
+ if(!p.willRemove)return toast('没有需要删的：旧日志共 '+(p.total!=null?p.total:(p.files||[]).length)+' 个，没超过保留数'+(p.keep?'（保留 '+p.keep+' 个）':''));
+ if(!confirm('清理旧日志？\n\n要删掉 '+p.willRemove+' 个（约 '+Math.round((p.bytes||0)/1024)+' KB），只留最近 '+(p.keep||5)+' 个滚动过的旧文件，\n正在写的 latest.log / debug.log 永远不动。\n\n要删的文件：\n'+(p.files||[]).map(f=>'  · '+f).join('\n')+'\n\n已经删掉的找不回来。确认执行？'))return;
  try{const r=await post('/api/cleanup',{confirm:true});
   if(!r.removed)return toast('一个都没删掉'+(r.failed?'：'+r.failed:'（可能已经被删过了，刷新看看）'),'err');
   toast('删掉了 '+r.removed+' 个旧日志文件'+(r.failed?'，但有删不掉的：'+r.failed:''),r.failed?'err':'ok');loadLog();}catch(e){toast(e.message,'err');}}
@@ -5077,6 +5088,34 @@ function worldTimeSet(){
 }
 
 // ---------- 备份 ----------
+let RETENTION=null, BACK_KEEP_UI=6, LOG_KEEP_UI=5;
+function applyRetention(r){
+ RETENTION=r;
+ if(Number.isFinite(+r.backupKeep))BACK_KEEP_UI=+r.backupKeep;
+ if(Number.isFinite(+r.logKeep))LOG_KEEP_UI=+r.logKeep;
+ if($('bkkeep'))$('bkkeep').value=BACK_KEEP_UI;
+ if($('lgkeep'))$('lgkeep').value=LOG_KEEP_UI;
+ document.querySelectorAll('.bkkeepn').forEach(el=>el.textContent=String(BACK_KEEP_UI));
+ document.querySelectorAll('.lgkeepn').forEach(el=>el.textContent=String(LOG_KEEP_UI));
+ const opt=document.querySelector('#jact option[value="cleanlogs"]');
+ if(opt)opt.textContent='清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）';
+ if(typeof paintJobPresets==='function')paintJobPresets();
+}
+async function loadRetention(){
+ try{const r=await api('/api/retention');applyRetention(r);
+  if($('retnote'))$('retnote').textContent=r.writable?'':'★配置文件写不动（只读或权限不够），只能手动编辑 panel.config.json';}
+ catch(e){if($('retnote'))$('retnote').textContent='读不到保留策略：'+e.message;}
+}
+async function saveRetention(){
+ const bv=String(($('bkkeep')||{}).value||'').trim(), lv=String(($('lgkeep')||{}).value||'').trim();
+ if(bv!==''&&(!/^\d+$/.test(bv)||+bv<1||+bv>50))return toast('未锁定的 tar.gz 保留份数要在 1 到 50 之间','err');
+ if(lv!==''&&(!/^\d+$/.test(lv)||+lv<1||+lv>100))return toast('旧日志保留份数要在 1 到 100 之间','err');
+ const body={backupKeep:bv===''?'':+bv,logKeep:lv===''?'':+lv};
+ if($('retnote'))$('retnote').textContent='保存中…';
+ try{const r=await post('/api/retention',body);applyRetention(r);
+  if($('retnote'))$('retnote').textContent=r.note||'已保存';toast('保留策略已保存','ok');}
+ catch(e){if($('retnote'))$('retnote').textContent='★没保存：'+e.message;toast('保存失败：'+e.message,'err');}
+}
 async function bk(k,el){
  if(k==='prune'&&!confirm('清理旧快照并回收磁盘？\n\n只保留最新 6 份 FastBack 快照，其余的 git ref 会被删掉，然后跑 git gc + git lfs prune 真正腾出磁盘。\n被删掉的快照回不来（tar.gz 那份不受影响）。'))return;
  if(el)busyBtn(el,k==='zip'?'正在打包整包…':'正在处理…',true);
@@ -5084,14 +5123,45 @@ async function bk(k,el){
  $('bkout').innerHTML=hl((r.out||r.error||'ok')+(r.warn?'\n注意：'+r.warn:''));
  if(r.error)toast('没触发：'+String(r.error).slice(0,60),'err');
  else{toast(r.warn?'已触发，但有警告：'+String(r.warn).slice(0,80):'已触发',r.warn?'warn':'ok');setTimeout(loadBack,k==='zip'?45000:5000);}}catch(e){toast(e.message,'err');} finally{if(el)busyBtn(el,null,false);}}
-let BACK_ZIPS=[];
-async function loadBack(){try{const r=await api('/api/backups');BACK_ZIPS=r.zips||[];
+let BACK_ZIPS=[], BACK_R=null;
+async function loadBack(){try{const r=await api('/api/backups');BACK_R=r;BACK_ZIPS=r.zips||[];
  if(r.lastZip){$('bkout').style.display='block';$('bkout').innerHTML=hl(r.lastZip);}
  const sel=$('vfSel');
  if(sel)sel.innerHTML='<option value="">选一份 tar.gz…</option>'+r.zips.map(z=>`<option value="${esc(z.file)}">${z.locked?'[锁定] ':''}${esc(z.file)}（${(z.size/1048576).toFixed(0)} MB，${ago(z.mtime)}）</option>`).join('');
- const wds=r.worlds||[],repos=r.snapRepos||[],lockN=r.zips.filter(z=>z.locked).length;
+ renderBack();
+ }catch(e){$('bks').textContent=e.message;}}
+function backFiltered(){
+ const q=String(($('bkq')||{}).value||'').trim().toLowerCase();
+ const lockOnly=!!(($('bklockonly')||{}).checked);
+ return BACK_ZIPS.filter(z=>{
+  if(lockOnly&&!z.locked)return false;
+  if(!q)return true;
+  return (String(z.file)+' '+String(z.note||'')).toLowerCase().includes(q);
+ });
+}
+function renderBackTable(){
+ const r=BACK_R;if(!r)return;
+ const table=$('bktbl');if(!table)return;
+ const filtering=!!(String(($('bkq')||{}).value||'').trim()||(($('bklockonly')||{}).checked));
+ const list=backFiltered();
+ if($('bksmeta'))$('bksmeta').textContent=filtering?('筛选后 '+list.length+' / '+BACK_ZIPS.length+' 份'):(BACK_ZIPS.length+' 份 tar.gz');
+ const zipRows=list.map(z=>`<tr><td><span class="tag o">tar.gz</span></td><td>${esc(z.file)}${z.note?`<div class="hint" style="font-size:var(--fs-1);max-width:240px;white-space:normal;margin-top:2px">${esc(z.note)}</div>`:''}</td>
+   <td style="font-size:var(--fs-1)">${z.worlds?esc(z.worlds.join('、')):'<span style="color:var(--warn)">这份是旧版打的，包里有哪些世界没记录</span>'}</td>
+   <td>${(z.size/1048576).toFixed(1)} MB</td><td class="mono">${ago(z.mtime)}</td>
+   <td>${z.locked?'<span class="tag g" title="已锁定：自动清理不会删除它">已锁定</span>':'<span class="tag">未锁定</span>'}</td>
+   <td style="white-space:nowrap"><button class="b sm" onclick="setBackLock('${jslit(z.file)}',${z.locked?'false':'true'})">${z.locked?'解锁':'锁定'}</button>
+    <button class="b sm" onclick="setBackNote('${jslit(z.file)}')">备注</button>
+    <button class="b sm" onclick="dlBackup('${jslit(z.file)}')">${ico('download')}</button>${z.locked?'<button class="b sm" disabled title="先解锁才能删除">删</button>':`<button class="b sm dg" onclick="delBackup('${jslit(z.file)}')">删</button>`}</td></tr>`).join('');
+ const snapRows=filtering?'':(r.snapshots||[]).map(s=>`<tr><td><span class="tag">FastBack</span></td><td>${esc(s)}</td><td>-</td><td class="mono">-</td><td class="mono">${snapTime(s)?esc(snapTime(s))+'<div class="hint" style="font-size:var(--fs-1)">'+esc(ago(snapTimeMs(s)))+'</div>':'-'}</td><td></td><td></td></tr>`).join('');
+ if(!zipRows&&!snapRows){table.innerHTML='<p class="hint">'+(filtering?'没有符合筛选条件的 tar.gz 备份。':'还没有任何备份。')+'</p>';return;}
+ table.innerHTML='<table style="margin-top:var(--sp-3)"><tr><th>类型</th><th>名称 / 备注</th><th>包含的世界</th><th>大小</th><th>时间</th><th>保护</th><th></th></tr>'+zipRows+snapRows+'</table>';
+}
+function renderBack(){
+ const r=BACK_R;if(!r)return;
+ const wds=r.worlds||[],repos=r.snapRepos||[],lockN=BACK_ZIPS.filter(z=>z.locked).length;
+ const totalMB=BACK_ZIPS.reduce((t,z)=>t+(+z.size||0),0)/1048576;
  $('bks').innerHTML=`<div class="grid"><div class="kv"><span>FastBack 快照</span><b>${r.snapshots.length} / ${(repos.length||1)*6}</b></div>
- <div class="kv"><span>tar.gz 备份</span><b>${r.zips.length} 份${lockN?' · 锁定 '+lockN:''}</b></div>
+ <div class="kv"><span>tar.gz 备份</span><b>${r.zips.length} 份 · ${totalMB.toFixed(1)} MB${lockN?' · 锁定 '+lockN:''}</b></div>
  <div class="kv"><span>面板认到的世界</span><b class="clamp2" title="${esc(wds.map(w=>w.label+(w.primary?'（主）':'')).join('、')||'一个都没找到')}">${wds.length?esc(wds.map(w=>w.label+(w.primary?'（主）':'')).join('、')):'<span style="color:var(--warn)">'+ico('warn')+'</span>一个都没找到'}</b></div>
  <div class="kv"><span>git 可执行</span><b style="font-size:var(--fs-1)">${r.git?esc(r.git)+(r.gitVer?'（'+esc(r.gitVer)+'）':''):'<span style="color:var(--err)">'+ico('error')+' 找不到 —— 快照和清理都做不了</span>'}</b></div>
  <div class="kv"><span>自动快照间隔</span><b>${esc((r.fastback||{})['fastback.autoback-wait']||'?')} 分钟</b></div>
@@ -5101,18 +5171,16 @@ async function loadBack(){try{const r=await api('/api/backups');BACK_ZIPS=r.zips
  ${repos.length>1?'<p class="hint">FastBack 是<b>每个世界一个仓库</b>：'+repos.map(x=>esc(x.label)+' '+x.n+' 份').join(' · ')+'。清理也按世界逐个做（保留上限是每个世界 6 份，不是全部加起来 6 份）。</p>':''}
  ${wds.length>1?'<p class="hint" style="color:var(--warn)">'+ico('warn')+' 这台服有 '+wds.length+' 个世界，整包备份会把它们<b>全打进去</b>；'
    +'要是面板少认了一个，恢复时那个世界就会凭空消失 —— 上面「面板认到的世界」这一格要和游戏里 /gamerule、模组说明对得上。</p>':''}
- <p class="hint">超过 6 份时面板每 60 秒自己清一次：<b>直接删最旧的 git 快照 ref + <code>git gc</code> + <code>git lfs prune</code></b>${r.prune?'（上次：'+esc(String(r.prune).slice(0,120))+'）':''}。tar.gz 未锁定只留最新 6 份，<b>锁定的备份不会自动删除、也不占保留名额</b>。
+ <p class="hint">超过 6 份时面板每 60 秒自己清一次：<b>直接删最旧的 git 快照 ref + <code>git gc</code> + <code>git lfs prune</code></b>${r.prune?'（上次：'+esc(String(r.prune).slice(0,120))+'）':''}。tar.gz 未锁定只留最新 <span class="bkkeepn">${BACK_KEEP_UI}</span> 份，<b>锁定的备份不会自动删除、也不占保留名额</b>。
  实测 FastBack 的 <code>backup prune</code> 走 RCON 是<b>完全哑的</b>（一句输出都没有、也真的不删），所以这里不能依赖它。
  另外 <code>autoback-action</code> 出厂默认是 <code>none</code>（只有关服才存一份，服务器崩了就没有恢复点），现在应为 <code>local</code>。上面「git 可执行」那一格就是结论：写着「找不到」时快照、清理、演练全做不了，只能靠 tar.gz。</p>
- <table style="margin-top:var(--sp-3)"><tr><th>类型</th><th>名称 / 备注</th><th>包含的世界</th><th>大小</th><th>时间</th><th>保护</th><th></th></tr>
- ${r.zips.map(z=>`<tr><td><span class="tag o">tar.gz</span></td><td>${esc(z.file)}${z.note?`<div class="hint" style="font-size:var(--fs-1);max-width:240px;white-space:normal;margin-top:2px">${esc(z.note)}</div>`:''}</td>
-   <td style="font-size:var(--fs-1)">${z.worlds?esc(z.worlds.join('、')):'<span style="color:var(--warn)">这份是旧版打的，包里有哪些世界没记录</span>'}</td>
-   <td>${(z.size/1048576).toFixed(1)} MB</td><td class="mono">${ago(z.mtime)}</td>
-   <td>${z.locked?'<span class="tag g" title="已锁定：自动清理不会删除它">已锁定</span>':'<span class="tag">未锁定</span>'}</td>
-   <td style="white-space:nowrap"><button class="b sm" onclick="setBackLock('${jslit(z.file)}',${z.locked?'false':'true'})">${z.locked?'解锁':'锁定'}</button>
-    <button class="b sm" onclick="setBackNote('${jslit(z.file)}')">备注</button>
-    <button class="b sm" onclick="dlBackup('${jslit(z.file)}')">${ico('download')}</button></td></tr>`).join('')}
- ${r.snapshots.map(s=>`<tr><td><span class="tag">FastBack</span></td><td>${esc(s)}</td><td>-</td><td class="mono">-</td><td class="mono">${snapTime(s)?esc(snapTime(s))+'<div class="hint" style="font-size:var(--fs-1)">'+esc(ago(snapTimeMs(s)))+'</div>':'-'}</td><td></td><td></td></tr>`).join('')}</table>`;}catch(e){$('bks').textContent=e.message;}}
+ <div id="bktbl"></div>`;
+ renderBackTable();
+}
+async function delBackup(file){
+ if(!confirm('永久删除备份 '+file+' ？\n\n只删这个 tar.gz 和它的备注/清单，删了找不回来；当前世界不受影响。\n如果这是锁定的备份，请先解锁再删。'))return;
+ try{const r=await post('/api/backups/delete',{file,confirm:true});toast(r.note||'已删除备份','ok');await loadBack();}catch(e){toast(e.message,'err');}
+}
 async function setBackLock(file, locked){
   if(!locked && !confirm('确定取消锁定 '+file+' 吗？\n取消后它会重新参加自动清理，超过保留份数时可能被删掉。')) return;
   try{await post('/api/backups/protect',{file,locked}); toast(locked?'已锁定，自动清理会跳过这份备份':'已取消锁定','ok'); await loadBack();}catch(e){toast(e.message,'err');}
@@ -7803,11 +7871,18 @@ const JOBPRESET=[
   ['每周一 05:30 轮询演练旧备份（每个包一生验一次）',[],'verifyall'],
   ['每天 05:20 清理旧日志（保留最近 5 份）',[],'cleanlogs']
 ];
+function paintJobPresets(){
+ const box=$('jobpreset'); if(!box) return;
+ box.innerHTML=JOBPRESET.map((p,i)=>{
+  const label=p[2]==='cleanlogs'?('每天 05:20 清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）'):p[0];
+  return `<button class="b sm" onclick="fillJob(JOBPRESET[${i}])">${esc(label)}</button>`;
+ }).join('');
+}
 function fillJob(p){
   // 套模板 = 新建一条，不能继承"正在修改 A"的 dataset.id，否则点模板再保存会把 A 悄悄改成模板内容。
   $('jname').dataset.id='';
   $('jobformttl').textContent='新建定时任务（已套用常用模板）';
-  $('jname').value=p[0];$('jcmds').value=p[1].join('\n');$('jact').value=p[2];
+  $('jname').value=p[2]==='cleanlogs'?('每天 05:20 清理旧日志（保留最近 '+LOG_KEEP_UI+' 份）'):p[0];$('jcmds').value=p[1].join('\n');$('jact').value=p[2];
   $('jweekday').value='1';
   if(p[0].startsWith('每小时')){$('jkind').value='interval';$('jevery').value=60;}
   else if(p[0].startsWith('每 ')){$('jkind').value='interval';$('jevery').value=30;}
@@ -8461,7 +8536,7 @@ document.addEventListener('click', e => {
   if (typeof tapply === "function") tapply(tb);
 });
 loadSusp();every(300000,loadSusp);   // 冒名进服是安全事件，5 分钟查一次足够，且服务端有 15 秒缓存
-$('jobpreset').innerHTML=JOBPRESET.map((p,i)=>`<button class="b sm" onclick="fillJob(JOBPRESET[${i}])">${esc(p[0])}</button>`).join('');
+paintJobPresets();
 
 // 地址栏带 #页名 就直接开那一页（刷新、后退、收藏都不回到总览）
 show((location.hash||'').slice(1)||'over');resInit();refresh(true);every(4000,()=>refresh());verBadge();pollNew();
