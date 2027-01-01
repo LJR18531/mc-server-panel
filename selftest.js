@@ -6609,6 +6609,13 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         /body\.classList\.toggle\('lowfx'/.test(page.text) && /body\.lowfx \.bgfx \.orb/.test(CSS) &&
         /prefers-reduced-motion:reduce/.test(CSS) && /@media \(pointer:coarse\)/.test(CSS),
       '三团光斑 · 指针柔光 rAF · 粗指针隐藏 · 省电 lowfx · reduced-motion 停动画');
+    ok('3.44 界面细节：跳过链接完全收起、顶栏两行紧凑、总览 hero 右侧并排、备份表宽屏不折行/窄屏回退',
+      /\.skiplink\{[^}]*top:calc\(-1 \* var\(--sp-7\) - var\(--sp-3\)\)/.test(CSS) &&
+        /header\{[^}]*align-items:center/.test(CSS) && /\.pills\{[^}]*flex:1 1 auto/.test(CSS) &&
+        /\.hero\{[^}]*grid-template-columns:minmax\(0,1\.1fr\) minmax\(360px,\.9fr\)/.test(CSS) &&
+        /\.ab \.why\{[^}]*line-clamp:2/.test(CSS) && /title="\$\{esc\(b\.why\|\|''\)\}"/.test(page.text) &&
+        /table class="bkt"/.test(page.text) && /@media \(max-width:900px\)\{[\s\S]{0,260}table\.bkt/.test(CSS),
+      'skiplink 移出视口 · 顶栏两行（搜索进首行、状态与胶囊同排）· hero 环+四项并排 · 提醒两行截断带 title · 备份表宽屏对齐、窄屏折行');
   }
 
   // ==================== 3.43 新功能：命令宏 / 简洁模式 ====================

@@ -49,12 +49,12 @@
   --sh-pop:0 8px 40px 6px rgba(0,0,0,.08),0 24px 60px 2px rgba(0,0,0,.1),0 8px 16px -4px rgba(0,0,0,.14);
   /* —— 3.43 液态玻璃：这些玻璃色一律由现有 token 经 color-mix 现算，不新增写死色值。
      只在 @supports 里使用；老内核走实色规则，不会因为不认识 color-mix 而变成透明。 —— */
-  --glass:color-mix(in srgb,var(--surface) 64%,transparent);
-  --glass-strong:color-mix(in srgb,var(--surface) 82%,transparent);
-  --glass-2:color-mix(in srgb,var(--surface2) 60%,transparent);
-  --glass-nav:color-mix(in srgb,var(--nav) 68%,transparent);
-  --glass-line:color-mix(in srgb,var(--line2) 48%,transparent);
-  --glass-sheen:color-mix(in srgb,var(--surface) 70%,transparent);
+  --glass:color-mix(in srgb,var(--surface) 80%,transparent);
+  --glass-strong:color-mix(in srgb,var(--surface) 90%,transparent);
+  --glass-2:color-mix(in srgb,var(--surface2) 72%,transparent);
+  --glass-nav:color-mix(in srgb,var(--nav) 82%,transparent);
+  --glass-line:color-mix(in srgb,var(--line2) 46%,transparent);
+  --glass-sheen:color-mix(in srgb,var(--surface) 74%,transparent);
   --ease-out:cubic-bezier(.16,1,.3,1);
   /* —— 度量层：间距档 = --td-size-2/4/5/6/7/8/10，字号/行高 = --td-font-size-* 与对应 line-height，
      控件高度 = --td-comp-size-xs/s/m。全部按 TDesign 的档位取值，组件里不再随手写 px。 —— */
@@ -102,14 +102,14 @@ body{margin:0;background:transparent;color:var(--txt);isolation:isolate;
 /* 3.42 背景光场：三团很慢的色光 + 一张极淡的坐标网格。它固定在 z0，正文在 z1；
    光斑只用现有语义色 + opacity，不新增写死颜色，深色主题自动变暗。 */
 .bgfx{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;
-  background:radial-gradient(62% 68% at 4% 0,var(--acc-soft),transparent 64%),radial-gradient(48% 54% at 100% 8%,var(--mist-soft),transparent 66%),
-    linear-gradient(150deg,var(--bg),var(--surface2) 120%)}
-.bgfx .orb{position:absolute;display:block;border-radius:50%;filter:blur(68px);opacity:.22;will-change:transform}
+  background:radial-gradient(58% 62% at 0 0,var(--acc-soft),transparent 68%),radial-gradient(42% 48% at 100% 0,var(--surface),transparent 72%),
+    linear-gradient(160deg,var(--bg),var(--surface2) 140%)}
+.bgfx .orb{position:absolute;display:block;border-radius:50%;filter:blur(72px);opacity:.13;will-change:transform}
 .bgfx .orb.a{width:46vw;height:46vw;left:-9vw;top:-12vw;background:radial-gradient(closest-side,var(--acc),transparent 70%);animation:drift-a 26s var(--ease-out) infinite alternate}
 .bgfx .orb.b{width:38vw;height:38vw;right:-7vw;top:10vh;background:radial-gradient(closest-side,var(--info),transparent 70%);animation:drift-b 31s var(--ease-out) infinite alternate}
 .bgfx .orb.c{width:42vw;height:42vw;left:34vw;bottom:-20vw;background:radial-gradient(closest-side,var(--ok),transparent 70%);animation:drift-c 24s var(--ease-out) infinite alternate}
 .bgfx::before{content:'';position:absolute;left:8vw;top:-24vh;width:84vw;height:48vh;transform:rotate(-14deg);
-  background:linear-gradient(90deg,transparent,var(--acc),transparent);filter:blur(78px);opacity:.05;pointer-events:none}
+  background:linear-gradient(90deg,transparent,var(--acc),transparent);filter:blur(78px);opacity:.03;pointer-events:none}
 .bgfx .spot{position:absolute;left:-260px;top:-260px;width:520px;height:520px;border-radius:50%;
   background:radial-gradient(closest-side,var(--acc),transparent 66%);filter:blur(18px);
   opacity:0;transition:opacity .5s var(--ease-out);will-change:transform}
@@ -117,20 +117,22 @@ body{margin:0;background:transparent;color:var(--txt);isolation:isolate;
 @keyframes drift-a{to{transform:translate3d(9vw,7vh,0) scale(1.12)}}
 @keyframes drift-b{to{transform:translate3d(-7vw,10vh,0) scale(1.08)}}
 @keyframes drift-c{to{transform:translate3d(6vw,-8vh,0) scale(.94)}}
-html[data-theme=dark] .bgfx .orb{opacity:.1}
-html[data-theme=dark] .bgfx::before{opacity:.035}
+html[data-theme=dark] .bgfx .orb{opacity:.06}
+html[data-theme=dark] .bgfx::before{opacity:.02}
 @media (pointer:coarse){.bgfx .spot{display:none}}
 ::selection{background:var(--sel);color:var(--txt)}
 /* ---------- 登录门（未登录时页面上只有这一块）---------- */
 .gate{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
-  background:var(--bg);padding:var(--sp-5)}
+  background:radial-gradient(60% 52% at 50% 44%,var(--acc-soft),transparent 72%),var(--bg);padding:var(--sp-5)}
 .gcard{width:min(420px,100%);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-xl);
   box-shadow:var(--sh-3),0 28px 80px -52px var(--acc);padding:var(--sp-6) var(--sp-6) var(--sp-5);text-align:center;
   position:relative;overflow:hidden}
 .gcard::before{content:'';position:absolute;left:10%;right:10%;top:0;height:2px;border-radius:0 0 2px 2px;
   background:linear-gradient(90deg,transparent,var(--acc),transparent);opacity:.7;pointer-events:none}
-.glogo{font-size:var(--fs-5);line-height:1;margin-bottom:var(--sp-2);color:var(--acc);filter:drop-shadow(0 4px 14px var(--acc-line))}
-.glogo .ic{width:1.5em;height:1.5em}
+.glogo{display:grid;place-items:center;width:52px;height:52px;margin:0 auto var(--sp-3);border-radius:var(--r-btn);
+  background:var(--acc-soft);border:1px solid var(--acc-line);color:var(--acc);font-size:var(--fs-5);line-height:1;
+  box-shadow:0 12px 28px -20px var(--acc)}
+.glogo .ic{width:1.35em;height:1.35em}
 .gcard h1{font-size:var(--fs-4);line-height:var(--lh-4);margin:0 0 var(--sp-2);letter-spacing:-.01em;font-weight:600}
 .gsub{color:var(--dim);font-size:var(--fs-1);line-height:var(--lh-1);margin:0 0 var(--sp-4)}
 #gform{text-align:left}
@@ -150,7 +152,9 @@ html[data-theme=dark] .bgfx::before{opacity:.035}
 .gbtn:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .gbtn:disabled{background:var(--ctl-dis);border-color:var(--ctl-dis);color:var(--dim);cursor:default;box-shadow:none;transform:none}
 .gerr{color:var(--err);font-size:var(--fs-1);line-height:var(--lh-1);margin:var(--sp-2) 0 0;min-height:var(--sp-5)}
-.grule{color:var(--dim);font-size:var(--fs-1);line-height:var(--lh-1);margin:var(--sp-2) 0 0}
+.grule{color:var(--dim);font-size:var(--fs-1);line-height:1.7;margin:var(--sp-2) 0 0}
+.grule code{font-family:var(--mono);font-size:var(--fs-1);color:var(--txt2);background:var(--surface2);
+  border:1px solid var(--line);border-radius:var(--r-xs);padding:0 var(--sp-1);word-break:break-all}
 .gfoot{color:var(--faint);font-size:var(--fs-1);line-height:var(--lh-1);margin:var(--sp-4) 0 0}
 .gcode{font-family:var(--mono);font-size:var(--fs-3);line-height:1;font-weight:600;letter-spacing:.16em;color:var(--txt);background:var(--surface2);
   border:1px dashed var(--line2);border-radius:var(--r-btn-sm);padding:var(--sp-2) var(--sp-3);margin:var(--sp-3) 0 0;display:inline-block}
@@ -164,11 +168,12 @@ input[type=checkbox]{accent-color:var(--acc);width:14px;height:14px;margin:0;cur
 *::-webkit-scrollbar-thumb:hover{background:var(--scroll-hov);background-clip:content-box}
 
 /* ---------- 顶栏 ---------- */
-header{position:sticky;top:12px;z-index:10;margin:12px 12px 0 220px;padding:var(--sp-3) var(--sp-5);display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-2);
+header{position:sticky;top:12px;z-index:10;margin:12px 12px 0 220px;padding:var(--sp-3) var(--sp-4);display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);
   background:var(--surface);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:0 12px 30px -26px var(--acc)}
-h1{font-size:var(--fs-3);line-height:var(--lh-3);margin:0;display:inline-block;font-weight:600;letter-spacing:-.01em}
-h1 .ic{color:var(--acc)}
-.pills{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-2);flex-basis:100%}
+h1{font-size:var(--fs-3);line-height:var(--lh-3);margin:0;display:inline-flex;align-items:center;gap:var(--sp-2);font-weight:600;letter-spacing:-.01em}
+h1 .ic{width:var(--sp-6);height:var(--sp-6);padding:var(--sp-1);border-radius:var(--r-sm);color:var(--acc);
+  background:var(--acc-soft);border:1px solid var(--acc-line)}
+.pills{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);margin-top:0;flex:1 1 auto;min-width:0}
 /* 占位那三颗胶囊和真胶囊是同一批 DOM（带 data-k，第一轮渲染直接复用），所以"还没读到"的灰度只能靠容器上的
    .loading 表达 —— 写在行内样式里会跟着复用节点留一辈子（实测登录后 RCON/端口两颗还是半透明的） */
 .pills.loading .pill{opacity:.6}
@@ -221,16 +226,16 @@ nav button.act{color:var(--txt);background:var(--acc-soft);border-color:var(--ac
 main{margin-left:220px;padding:var(--sp-5);max-width:1340px;position:relative;z-index:1}
 section{display:none}section.show{display:block}
 /* 跳转链接：键盘用户一进来就能跳过 20 多个导航按钮。平时移出视口，聚焦时出现。 */
-.skiplink{position:fixed;left:var(--sp-4);top:calc(-1 * var(--sp-7));z-index:10001;background:var(--surface);
+.skiplink{position:fixed;left:var(--sp-4);top:calc(-1 * var(--sp-7) - var(--sp-3));z-index:10001;background:var(--surface);
   color:var(--txt);border:1px solid var(--acc);border-radius:var(--r-xs);padding:var(--sp-2) var(--sp-3);
   font-size:var(--fs-2);box-shadow:var(--sh-2);transition:top var(--t) var(--ease)}
 .skiplink:focus{top:var(--sp-4)}
 /* 总览首屏：不是把 KPI 再抄一遍，而是回答"服务器是谁、现在好不好、下一步点哪"。
    底色只用 --acc-soft / --surface / --surface2 三档，深浅主题自动跟着换。 */
-.hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,.65fr);gap:var(--sp-6);align-items:center;
-  background:radial-gradient(120% 150% at 100% 0,var(--acc-soft) 0,transparent 58%),
+.hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(360px,.9fr);gap:var(--sp-5);align-items:center;
+  background:radial-gradient(100% 130% at 100% 0,var(--acc-soft) 0,transparent 56%),
     linear-gradient(135deg,var(--surface) 0,var(--surface2) 100%);
-  border:1px solid var(--acc-line);border-radius:var(--r-card);padding:var(--sp-6);margin-bottom:var(--gap);
+  border:1px solid var(--acc-line);border-radius:var(--r-card);padding:var(--sp-5) var(--sp-6);margin-bottom:var(--gap);
   position:relative;overflow:hidden;box-shadow:var(--sh-1)}
 .hero::before{content:'';position:absolute;inset:0;pointer-events:none;opacity:.12;
   background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
@@ -349,6 +354,15 @@ tr:hover td{background:var(--surface2)}
 /* 设置页里"改了还没保存"的那一行：加一颗点，别整行刷色 */
 tr.chg>td:first-child::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
   background:var(--warn);margin-right:5px;vertical-align:1px}
+/* 备份表：大小/时间/保护状态/操作列不折行，文件名仍可折，避免 1280 宽下每列都被挤成两行 */
+table.bkt th:nth-child(4),table.bkt td:nth-child(4),table.bkt th:nth-child(5),table.bkt td:nth-child(5),
+table.bkt th:nth-child(6),table.bkt td:nth-child(6),table.bkt th:last-child,table.bkt td:last-child{white-space:nowrap}
+table.bkt td:last-child{text-align:right}
+@media (max-width:900px){
+  table.bkt th:nth-child(4),table.bkt td:nth-child(4),table.bkt th:nth-child(5),table.bkt td:nth-child(5),
+  table.bkt th:nth-child(6),table.bkt td:nth-child(6),table.bkt th:last-child,table.bkt td:last-child{white-space:normal}
+  table.bkt td:last-child{text-align:left}
+}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:var(--sp-3)}
 .kv{background:var(--surface2);border:1px solid var(--line);border-radius:var(--r-btn-sm);padding:var(--sp-3) var(--sp-4);
   transition:border-color var(--t) linear,background var(--t) linear,box-shadow var(--t) var(--ease-out),transform var(--t) var(--ease-out)}
@@ -437,9 +451,12 @@ main{view-transition-name:panelmain}
 .gvchip b{font-weight:600;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---------- 快捷键提示 ---------- */
-#kbd{position:static;margin-left:auto;font-size:var(--fs-1);color:var(--faint);white-space:nowrap}
+#kbd{position:static;margin-left:auto;font-size:var(--fs-1);color:var(--faint);white-space:nowrap;flex:none}
 #kbd b{color:var(--txt2);background:var(--surface2);border:1px solid var(--line2);border-radius:var(--r-xs);
   padding:0 var(--sp-2);font-family:var(--mono)}
+#hostpill,#hbpill{display:inline-flex;align-items:center;gap:var(--sp-1);height:var(--ctl-s);font-size:var(--fs-1);line-height:var(--lh-1);
+  color:var(--dim);white-space:nowrap;flex:none}
+#hostpill{padding-left:var(--sp-1)}
 
 /* ---------- 主题切换 ---------- */
 #themebtn{margin-left:10px;vertical-align:2px}
@@ -448,7 +465,7 @@ main{view-transition-name:panelmain}
 /* ---------- 提醒条：整条淡色卡 + 状态点，不再用粗左边框 ---------- */
 #alert{margin-bottom:var(--gap)}
 .ab{display:flex;gap:var(--sp-3);align-items:center;background:var(--warn-soft);border:1px solid var(--warn-line);
-  border-radius:var(--r-btn);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-2);font-size:var(--fs-2);line-height:var(--lh-2);cursor:pointer;
+  border-radius:var(--r-btn);padding:var(--sp-2) var(--sp-4);margin-bottom:var(--sp-2);font-size:var(--fs-2);line-height:var(--lh-2);cursor:pointer;
   transition:background var(--t) linear,border-color var(--t) linear,box-shadow var(--t) var(--ease-out)}
 .ab::before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:var(--warn)}
 .ab:hover{border-color:var(--warn)}
@@ -456,7 +473,8 @@ main{view-transition-name:panelmain}
 .ab.hi::before{background:var(--err)}
 .ab.hi:hover{border-color:var(--err)}
 .ab b{font-size:var(--fs-2);color:var(--txt);font-weight:600}
-.ab .why{color:var(--txt2);flex:1;min-width:0}
+.ab .why{color:var(--txt2);flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  line-height:var(--lh-2);max-height:calc(var(--lh-2) * 2)}
 .ab .go{flex:none;color:var(--mist2);font-weight:600;white-space:nowrap}
 .ab .n{flex:none;display:inline-flex;align-items:center;height:var(--ctl-s);background:var(--surface);border:1px solid var(--line2);border-radius:var(--r-pill);
   padding:0 var(--sp-3);font-size:var(--fs-1);color:var(--txt2);font-variant-numeric:tabular-nums}
@@ -555,7 +573,8 @@ a{color:var(--mist2);text-underline-offset:2px}
   .navg{padding:var(--sp-1) var(--sp-2) 0;flex-basis:100%}
   header{top:8px;margin:8px 8px 0;padding:var(--sp-3);border-radius:var(--r-card)}
   main{margin-left:0;padding:var(--sp-3)}
-  .pills{gap:var(--sp-1)}
+  .pills{gap:var(--sp-1);flex-basis:100%;margin-top:0}
+  #hostpill{padding-left:0}
   .pill{font-size:var(--fs-1);padding:0 var(--sp-2)}
   .card{padding:var(--sp-4) var(--sp-5)}
   #kbd{display:none}
@@ -900,46 +919,46 @@ html.compact .card>h2{margin-bottom:var(--sp-2)}
    省电模式（body.lowfx）会把玻璃和高光一起关掉，回到实色，老机器/核显优先保流畅。 */
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, red 50%, transparent)) {
   .bgfx{background:
-    radial-gradient(56% 66% at 3% -4%,color-mix(in srgb,var(--acc) 34%,transparent),transparent 70%),
-    radial-gradient(46% 56% at 102% 2%,color-mix(in srgb,var(--info) 26%,transparent),transparent 70%),
-    radial-gradient(58% 54% at 74% 104%,color-mix(in srgb,var(--ok) 18%,transparent),transparent 72%),
-    linear-gradient(150deg,var(--bg),var(--surface2) 120%)}
+    radial-gradient(54% 60% at 0 -6%,color-mix(in srgb,var(--acc) 20%,transparent),transparent 72%),
+    radial-gradient(42% 50% at 102% 0,color-mix(in srgb,var(--info) 14%,transparent),transparent 72%),
+    radial-gradient(52% 46% at 76% 104%,color-mix(in srgb,var(--ok) 10%,transparent),transparent 74%),
+    linear-gradient(158deg,var(--bg),var(--surface2) 135%)}
   header{background-color:var(--glass-nav);border-color:var(--glass-line);
-    -webkit-backdrop-filter:blur(28px) saturate(1.55);backdrop-filter:blur(28px) saturate(1.55);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),0 26px 60px -38px color-mix(in srgb,var(--acc) 55%,transparent)}
+    -webkit-backdrop-filter:blur(28px) saturate(1.2);backdrop-filter:blur(28px) saturate(1.2);
+    box-shadow:inset 0 1px 0 var(--glass-sheen),0 26px 60px -38px color-mix(in srgb,var(--acc) 30%,transparent)}
   nav{background-color:var(--glass-nav);border-color:var(--glass-line);
-    -webkit-backdrop-filter:blur(30px) saturate(1.5);backdrop-filter:blur(30px) saturate(1.5);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),0 30px 70px -42px color-mix(in srgb,var(--acc) 55%,transparent)}
+    -webkit-backdrop-filter:blur(30px) saturate(1.18);backdrop-filter:blur(30px) saturate(1.18);
+    box-shadow:inset 0 1px 0 var(--glass-sheen),0 30px 70px -42px color-mix(in srgb,var(--acc) 30%,transparent)}
   nav button.act{background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 13%,transparent),var(--glass-2));
     border-color:var(--acc-line);
-    box-shadow:inset 3px 0 0 var(--acc),inset 0 1px 0 var(--glass-sheen),0 14px 30px -22px color-mix(in srgb,var(--acc) 60%,transparent)}
+    box-shadow:inset 3px 0 0 var(--acc),inset 0 1px 0 var(--glass-sheen),0 14px 30px -22px color-mix(in srgb,var(--acc) 38%,transparent)}
   .card{background-color:var(--glass);
-    background-image:linear-gradient(145deg,color-mix(in srgb,var(--surface) 70%,transparent),transparent 34%,transparent 76%,color-mix(in srgb,var(--acc) 5%,transparent));
+    background-image:linear-gradient(145deg,color-mix(in srgb,var(--surface) 76%,transparent),transparent 34%,transparent 76%,color-mix(in srgb,var(--acc) 3%,transparent));
     border-color:var(--glass-line);
-    -webkit-backdrop-filter:blur(26px) saturate(1.5);backdrop-filter:blur(26px) saturate(1.5);
+    -webkit-backdrop-filter:blur(26px) saturate(1.18);backdrop-filter:blur(26px) saturate(1.18);
     box-shadow:inset 0 1px 0 var(--glass-sheen),inset 0 0 0 1px color-mix(in srgb,var(--surface) 24%,transparent),
-      0 28px 60px -42px color-mix(in srgb,var(--acc) 60%,transparent)}
+      0 28px 60px -42px color-mix(in srgb,var(--acc) 34%,transparent)}
   .card:hover{border-color:var(--acc-line);
     box-shadow:inset 0 1px 0 var(--glass-sheen),inset 0 0 0 1px color-mix(in srgb,var(--surface) 24%,transparent),
-      0 34px 70px -42px color-mix(in srgb,var(--acc) 70%,transparent)}
-  .hero{background-image:radial-gradient(120% 150% at 100% 0,var(--acc-soft) 0,transparent 58%),
-      linear-gradient(135deg,color-mix(in srgb,var(--surface) 72%,transparent),color-mix(in srgb,var(--surface2) 58%,transparent));
+      0 34px 70px -42px color-mix(in srgb,var(--acc) 40%,transparent)}
+  .hero{background-image:radial-gradient(120% 150% at 100% 0,var(--acc-soft) 0,transparent 54%),
+      linear-gradient(135deg,color-mix(in srgb,var(--surface) 80%,transparent),color-mix(in srgb,var(--surface2) 64%,transparent));
     border-color:var(--glass-line);
-    -webkit-backdrop-filter:blur(28px) saturate(1.5);backdrop-filter:blur(28px) saturate(1.5);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),0 36px 80px -52px color-mix(in srgb,var(--acc) 65%,transparent)}
+    -webkit-backdrop-filter:blur(28px) saturate(1.2);backdrop-filter:blur(28px) saturate(1.2);
+    box-shadow:inset 0 1px 0 var(--glass-sheen),0 36px 80px -52px color-mix(in srgb,var(--acc) 36%,transparent)}
   .gcard{background-color:var(--glass-strong);border-color:var(--glass-line);
     background-image:linear-gradient(145deg,color-mix(in srgb,var(--surface) 55%,transparent),transparent 42%);
-    -webkit-backdrop-filter:blur(32px) saturate(1.5);backdrop-filter:blur(32px) saturate(1.5);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),var(--sh-3),0 36px 90px -50px color-mix(in srgb,var(--acc) 55%,transparent)}
-  .gate{background-color:color-mix(in srgb,var(--bg) 72%,transparent);
-    -webkit-backdrop-filter:blur(24px) saturate(1.3);backdrop-filter:blur(24px) saturate(1.3)}
+    -webkit-backdrop-filter:blur(32px) saturate(1.2);backdrop-filter:blur(32px) saturate(1.2);
+    box-shadow:inset 0 1px 0 var(--glass-sheen),var(--sh-3),0 36px 90px -50px color-mix(in srgb,var(--acc) 32%,transparent)}
+  .gate{background-color:color-mix(in srgb,var(--bg) 66%,transparent);
+    -webkit-backdrop-filter:blur(24px) saturate(1.1);backdrop-filter:blur(24px) saturate(1.1)}
   button.b{background-color:var(--glass-2);border-color:var(--glass-line);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),0 8px 20px -18px color-mix(in srgb,var(--acc) 60%,transparent)}
+    box-shadow:inset 0 1px 0 var(--glass-sheen),0 8px 20px -18px color-mix(in srgb,var(--acc) 32%,transparent)}
   button.b:hover{background-color:var(--glass-strong);border-color:var(--acc-line);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),0 14px 28px -20px color-mix(in srgb,var(--acc) 70%,transparent)}
+    box-shadow:inset 0 1px 0 var(--glass-sheen),0 14px 28px -20px color-mix(in srgb,var(--acc) 38%,transparent)}
   button.b:active{background-color:var(--ctl-act);border-color:var(--ctl-act)}
   button.go{background:linear-gradient(135deg,var(--acc),var(--acc2));border-color:var(--acc-line);
-    box-shadow:inset 0 1px 0 var(--glass-sheen),0 14px 34px -20px color-mix(in srgb,var(--acc) 70%,transparent)}
+    box-shadow:inset 0 1px 0 var(--glass-sheen),0 14px 34px -20px color-mix(in srgb,var(--acc) 45%,transparent)}
   button.go:hover{background:linear-gradient(135deg,var(--acc-hov),var(--acc))}
   button.go:active{background:linear-gradient(135deg,var(--acc-act),var(--acc2))}
   button.dg{background-color:var(--glass);border-color:var(--err-line)}
@@ -965,9 +984,10 @@ html.compact .card>h2{margin-bottom:var(--sp-2)}
 /* 省电模式：关掉背景光斑与玻璃，回到最省 GPU 的实色面。 */
 body.lowfx .bgfx .orb,body.lowfx .bgfx .spot{display:none;animation:none}
 body.lowfx header,body.lowfx nav,body.lowfx .card,body.lowfx .gcard,body.lowfx .hero,
-body.lowfx .tst,body.lowfx #tip,body.lowfx #chlogbox,body.lowfx #rptbox{background-color:var(--surface);
+body.lowfx .tst,body.lowfx #tip,body.lowfx #chlogbox,body.lowfx #rptbox,body.lowfx .gate{background-color:var(--surface);
   -webkit-backdrop-filter:none;backdrop-filter:none}
 body.lowfx header,body.lowfx nav{background-color:var(--nav)}
+body.lowfx .gate{background-color:var(--bg);background-image:none}
 body.lowfx button.b,body.lowfx .pill,body.lowfx .chip,body.lowfx .tag,body.lowfx .kv,
 body.lowfx .note,body.lowfx .term,body.lowfx .drop{background-color:var(--surface2);-webkit-backdrop-filter:none;backdrop-filter:none}
 body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -975,6 +995,7 @@ body.lowfx button.go{background:var(--acc);-webkit-backdrop-filter:none;backdrop
   .bgfx .orb,.bgfx .spot{display:none}
   header,nav,.card,.gcard,.hero,.tst,#tip,#chlogbox,#rptbox{background-color:var(--surface);
     -webkit-backdrop-filter:none;backdrop-filter:none}
+  .gate{background-color:var(--bg);background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none}
 }
 /* 第一人称视角弹窗：服务端读世界方块 + 玩家位置朝向，浏览器 Canvas 本地光线步进渲染 */
 #pv{position:fixed;inset:0;z-index:210;display:none;align-items:center;justify-content:center;padding:16px;
@@ -1116,9 +1137,9 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <button class="b sm" id="densebtn" onclick="toggleDense()" aria-pressed="true" title="简洁模式：隐藏页面说明、把长提示收成两行；点一下切到详细"><svg class="ic" aria-hidden="true"><use href="#i-list"></use></svg></button>
   <button class="b sm" id="refreshbtn" onclick="refreshPage()" title="重新装载当前页的数据（Alt+R）"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg><span class="rf-txt">刷新</span></button>
   <button class="b sm" onclick="showHelp()" title="键盘快捷键一览（按 ? 也能打开）">?</button>
-  <span id="hostpill" style="color:var(--dim);font-size:var(--fs-1);margin-left:var(--sp-2)">监听哪儿：读配置中…</span>
-  <span id="hbpill" style="display:none;color:var(--dim);font-size:var(--fs-1);margin-left:var(--sp-2);cursor:help" onclick="beatNow()" title="后台轮询状态（服务端按这个决定要不要保持快速刷新）。点击=立刻补一次心跳。"><svg class="ic" aria-hidden="true"><use href="#i-bolt"></use></svg> 心跳 <b id="hbage" class="mono">-</b></span>
   <button id="kbd" class="kbox" data-go="" title="搜页面、搜玩家、搜动作（Ctrl+K 打开，? 看全部快捷键）"><svg class="ic" aria-hidden="true"><use href="#i-search"></use></svg> 搜页面 / 玩家 / 动作<span class="khint"><b>Ctrl</b>+<b>K</b></span></button>
+  <span id="hostpill" style="color:var(--dim);font-size:var(--fs-1)">监听哪儿：读配置中…</span>
+  <span id="hbpill" style="display:none;color:var(--dim);font-size:var(--fs-1);cursor:help" onclick="beatNow()" title="后台轮询状态（服务端按这个决定要不要保持快速刷新）。点击=立刻补一次心跳。"><svg class="ic" aria-hidden="true"><use href="#i-bolt"></use></svg> 心跳 <b id="hbage" class="mono">-</b></span>
   <div class="pills loading" id="pills"><span class="pill" data-k="run">正在读服务端状态…</span><span class="pill" data-k="rcon">读取中…</span><span class="pill" data-k="port">读取中…</span></div>
 </header>
 <nav id="nav"></nav>
@@ -5221,7 +5242,7 @@ function renderBackTable(){
     <button class="b sm" onclick="dlBackup('${jslit(z.file)}')">${ico('download')}</button>${z.locked?'<button class="b sm" disabled title="先解锁才能删除">删</button>':`<button class="b sm dg" onclick="delBackup('${jslit(z.file)}')">删</button>`}</td></tr>`).join('');
  const snapRows=filtering?'':(r.snapshots||[]).map(s=>`<tr><td><span class="tag">FastBack</span></td><td>${esc(s)}</td><td>-</td><td class="mono">-</td><td class="mono">${snapTime(s)?esc(snapTime(s))+'<div class="hint" style="font-size:var(--fs-1)">'+esc(ago(snapTimeMs(s)))+'</div>':'-'}</td><td></td><td></td></tr>`).join('');
  if(!zipRows&&!snapRows){table.innerHTML='<p class="hint">'+(filtering?'没有符合筛选条件的 tar.gz 备份。':'还没有任何备份。')+'</p>';return;}
- table.innerHTML='<table style="margin-top:var(--sp-3)"><tr><th>类型</th><th>名称 / 备注</th><th>包含的世界</th><th>大小</th><th>时间</th><th>保护 / 演练</th><th></th></tr>'+zipRows+snapRows+'</table>';
+ table.innerHTML='<table class="bkt" style="margin-top:var(--sp-3)"><tr><th>类型</th><th>名称 / 备注</th><th>包含的世界</th><th>大小</th><th>时间</th><th>保护 / 演练</th><th></th></tr>'+zipRows+snapRows+'</table>';
 }
 function renderBack(){
  const r=BACK_R;if(!r)return;
@@ -7183,7 +7204,7 @@ function renderAlert(hist){
   const shown = out.filter(b => !hid[b.sig]), hidden = out.length - shown.length;
   // 内容没变就不重画（这条每 4 秒跟着指标跑一次）：整块替换会让浏览器重新布局整条提醒带。
   // 下面的 onclick 重挂是幂等的、不产生 mutation，所以照旧跑，保证闭包里拿到最新的 hist。
-  setHTML(box, shown.map((b,i)=>`<div class="ab ${b.cls}" data-i="${i}"><b>${esc(b.t)}</b><span class="why">${esc(b.why||'')}</span><span class="go">${esc(b.gl)} →</span><span class="x" title="收起这条（内容变了会自动再出现）">${ico('close')}</span></div>`).join('')
+  setHTML(box, shown.map((b,i)=>`<div class="ab ${b.cls}" data-i="${i}"><b>${esc(b.t)}</b><span class="why" title="${esc(b.why||'')}">${esc(b.why||'')}</span><span class="go">${esc(b.gl)} →</span><span class="x" title="收起这条（内容变了会自动再出现）">${ico('close')}</span></div>`).join('')
     + (hidden ? `<div class="ab hid" id="alertundo">已收起 ${hidden} 条提醒（内容一变会自己再出现）· <u>点这里全部恢复显示</u></div>` : ''));
   [...box.querySelectorAll('.ab[data-i]')].forEach((el)=>{
     const b = shown[+el.dataset.i];
