@@ -3308,7 +3308,7 @@ process.on('unhandledRejection', crash);
     '关服维护时 RCON 不可达是正常状态，把它算进 err 就是半夜的假警报');
   // verifyall：老包也要有人验。每个包一生验一次（verified 记档；坏包进 failed 不再重试），一轮限 2 个别拖成通宵。
   ok('定时任务能轮询演练没验过的旧包（verified/failed 记档 + 一轮最多 2 个）',
-    /'none', 'backup', 'restart', 'drill', 'verifyall'\]/.test(src) &&
+    /'none', 'backup', 'restart', 'drill', 'verifyall', 'cleanlogs'\]/.test(src) &&
       /DRILL_LAST\.verified/.test(src) && /DRILL_LAST\.failed = DRILL_LAST\.failed \|\| \[\]/.test(src) &&
       /let budget = 2/.test(src) &&
       /value="verifyall"\>轮询演练还没验过的旧备份/.test(page.text) &&
@@ -4816,7 +4816,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       fs.mkdirSync(path.join(tmp14b, 'world-dir.tar.gz'));
       fs.writeFileSync(path.join(tmp14b, 'notes.txt'), 'x');
       const cx14b = vm14.createContext({ fs, path, BACKUP_DIR: tmp14b });
-      vm14.runInContext(grab5(src, 'zipBackups'), cx14b);
+      vm14.runInContext(grab5(src, 'zipBackupMeta') + '\n' + grab5(src, 'zipBackups'), cx14b);
       const zb14 = cx14b.zipBackups();
       ok('整包备份列表只认备份目录里的普通 world-*.tar.gz 文件：同名目录/无关文件不混进列表，带 BOM 的随包清单仍能读出世界名，单个坏条目不会让整份列表变空',
         zb14.length === 1 && zb14[0].file === good14 && zb14[0].size === 8 &&
@@ -7307,6 +7307,125 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       page.text.includes('el.onmousedown=e=>{e.preventDefault();tkPick(+el.dataset.i);}') &&
       page.text.includes("const tell=$('tkact').value==='tell'") && page.text.includes('aria-activedescendant'),
     '在线玩家候选下拉 + 搜索过滤 + 键盘上下/回车/Esc + 点击填入 + 离线/无人在线提示');
+
+  // ---------- 本轮新增：备份锁定/备注、启动设置、定时清理旧日志、审计导出 ----------
+  {
+    let bOk = false, bDetail = '';
+    try {
+      const vm = require('vm');
+      const grab = (text, name) => {
+        const i = text.indexOf('function ' + name + '('); if (i < 0) throw new Error('找不到 ' + name);
+        let d = 0, j = text.indexOf('{', i); for (let k = j; k < text.length; k++) { if (text[k] === '{') d++; else if (text[k] === '}') { d--; if (!d) return text.slice(i, k + 1); } }
+        throw new Error(name + ' 没闭合');
+      };
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-ziplock-'));
+      const files = [];
+      for (let i = 1; i <= 10; i++) {
+        const f = 'world-202601' + String(i).padStart(2, '0') + '-000000.tar.gz';
+        files.push(f); fs.writeFileSync(path.join(dir, f), 'x' + i);
+      }
+      fs.writeFileSync(path.join(dir, files[0] + '.json'), JSON.stringify({ locked: true, lockedAt: 1, note: '保底', worlds: [{ label: 'world' }] }));
+      fs.writeFileSync(path.join(dir, files[1] + '.json'), JSON.stringify({ locked: true }));
+      fs.writeFileSync(path.join(dir, files[4] + '.json'), JSON.stringify({ note: '周目结束' }));
+      const cx = { fs, path, BACKUP_DIR: dir, ZIP_KEEP: 6, audit() {}, memoClear() {}, cachedZipBackups() { return []; } };
+      vm.runInContext(grab(src, 'zipBackupMeta') + '\n' + grab(src, 'trimOldZips') + '\n' + grab(src, 'zipBackups'), vm.createContext(cx));
+      const dropped = cx.trimOldZips();
+      const kept = (name, i) => fs.existsSync(path.join(dir, name[i]));
+      const zips = cx.zipBackups();
+      const z0 = zips.find(z => z.file === files[0]) || {}, z4 = zips.find(z => z.file === files[4]) || {};
+      bOk = dropped === 2 && kept(files, 0) && kept(files, 1) && !kept(files, 2) && !kept(files, 3) &&
+        kept(files, 4) && kept(files, 9) && !fs.existsSync(path.join(dir, files[2] + '.json')) &&
+        zips.length === 8 && z0.locked === true && z0.note === '保底' && z4.locked === false && z4.note === '周目结束';
+      bDetail = '删=' + dropped + ' 留=' + zips.length + ' 锁=' + z0.locked + '/' + z0.note + ' 备注=' + z4.note;
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+    } catch (e) { bDetail = '抛错 ' + e.message; }
+    ok('备份锁定/备注：trimOldZips 只清未锁定的旧包（锁定不占 6 份名额），zipBackups 带回 locked/note', bOk, bDetail);
+  }
+  {
+    let lOk = false, lDetail = '';
+    try {
+      const lc = await req({ path: '/api/launch-config', headers: A });
+      const lj = jsonOf(lc) || {};
+      const badX = await req({ method: 'POST', path: '/api/launch-config', headers: A }, { javaXmx: 'lots' });
+      const badN = await req({ method: 'POST', path: '/api/launch-config', headers: A }, { startCommand: 'java -jar a.jar\necho x' });
+      const badE = await req({ method: 'POST', path: '/api/launch-config', headers: A }, {});
+      const badT = await req({ method: 'POST', path: '/api/launch-config', headers: A }, { startCommand: 123 });
+      lOk = lc.status === 200 && typeof lj.startCommand === 'string' && typeof lj.javaXmx === 'string' &&
+        has(lj, 'plan') && (lj.plan === null || typeof lj.plan.display === 'string') &&
+        badX.status === 400 && /javaXmx/.test(String((jsonOf(badX) || {}).error || '')) &&
+        badN.status === 400 && badT.status === 400 && badE.status === 400;
+      lDetail = 'GET=' + lc.status + ' plan=' + (lj.plan ? lj.plan.label : 'null') + ' 坏Xmx=' + badX.status +
+        ' 换行=' + badN.status + ' 数字=' + badT.status + ' 空=' + badE.status;
+    } catch (e) { lDetail = '抛错 ' + e.message; }
+    ok('启动设置接口：GET 回当前启动方式与识别到的计划；非法 javaXmx / 含换行 / 非字符串 startCommand / 空请求都 400 不写盘', lOk, lDetail);
+  }
+  {
+    let sOk = false, sDetail = '';
+    try {
+      const vm = require('vm');
+      const i = src.indexOf('function savePanelCfgFile(');
+      let d = 0, j = src.indexOf('{', i), code = '';
+      for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) { code = src.slice(i, k + 1); break; } } }
+      const tf = path.join(os.tmpdir(), 'mcpanel-cfgsemi-' + process.pid + '.json');
+      fs.writeFileSync(tf, JSON.stringify({ keepMe: 1, startCommand: 'old' }, null, 2));
+      const cx = { CONFIG_F: tf, fs, lockFile() {},
+        json: (f, def) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return def; } } };
+      vm.runInContext(code, vm.createContext(cx));
+      const cmd = 'java -jar server.jar nogui; echo done 2>&1';
+      let err = '';
+      try { cx.savePanelCfgFile({ startCommand: cmd, javaXmx: '6G' }, []); } catch (e) { err = e.message; }
+      const raw = JSON.parse(fs.readFileSync(tf, 'utf8'));
+      sOk = !err && raw.startCommand === cmd && raw.javaXmx === '6G' && raw.keepMe === 1;
+      sDetail = err || ('cmd=' + JSON.stringify(raw.startCommand) + ' xmx=' + raw.javaXmx);
+      try { fs.unlinkSync(tf); } catch (e) {}
+    } catch (e) { sDetail = '抛错 ' + e.message; }
+    ok('savePanelCfgFile 原样比对普通字符串：含分号/空格的 startCommand 不再被 norm 误判成回读不一致', sOk, sDetail);
+  }
+  {
+    let cOk = false, cDetail = '';
+    try {
+      const vm = require('vm');
+      const grab = (name) => {
+        const i = src.indexOf('function ' + name + '('); let d = 0, j = src.indexOf('{', i);
+        for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) return src.slice(i, k + 1); } }
+        return '';
+      };
+      const srv = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-cleanlogs-'));
+      const logs = path.join(srv, 'logs'); fs.mkdirSync(logs, { recursive: true });
+      fs.writeFileSync(path.join(logs, 'latest.log'), 'live'); fs.writeFileSync(path.join(logs, 'debug.log'), 'dbg');
+      const olds = [];
+      for (let i = 1; i <= 7; i++) {
+        const f = '2026-01-' + String(i).padStart(2, '0') + '-1.log'; olds.push(f);
+        const p = path.join(logs, f); fs.writeFileSync(p, f);
+        const t = new Date(1700000000000 + i * 10000); fs.utimesSync(p, t, t);
+      }
+      let memoCalls = 0;
+      const cx = { fs, path, SERVER_DIR: srv, audit() {}, memoClear() { memoCalls++; } };
+      vm.runInContext(grab('cleanOldLogsNow'), vm.createContext(cx));
+      const r1 = cx.cleanOldLogsNow();
+      const names = r1.files.slice().sort().join(',');
+      const keptSys = fs.existsSync(path.join(logs, 'latest.log')) && fs.existsSync(path.join(logs, 'debug.log'));
+      const leftoverOld = olds.filter((f, idx) => idx >= 2).every(f => fs.existsSync(path.join(logs, f)));
+      const deletedOld = !fs.existsSync(path.join(logs, olds[0])) && !fs.existsSync(path.join(logs, olds[1]));
+      fs.rmSync(logs, { recursive: true, force: true });
+      const r2 = cx.cleanOldLogsNow();
+      cOk = r1.removed === 2 && names === '2026-01-01-1.log,2026-01-02-1.log' && keptSys && leftoverOld && deletedOld &&
+        r2.removed === 0 && !r2.error && memoCalls >= 1;
+      cDetail = '删=' + r1.removed + ' [' + names + '] latest/debug=' + keptSys + ' 留下的旧日志=' + leftoverOld + ' 缺目录=' + r2.removed + '/' + (r2.error || 'ok');
+      try { fs.rmSync(srv, { recursive: true, force: true }); } catch (e) {}
+    } catch (e) { cDetail = '抛错 ' + e.message; }
+    ok('定时任务 cleanlogs 动作：只删超过最近 5 份的旧日志、latest.log/debug.log 不碰，缺 logs 目录安静成功', cOk, cDetail);
+  }
+  ok('本轮新增界面接线完整：备份锁定/备注、启动设置、审计防抖/导出、定时清理旧日志',
+    ['id="lcmd"', 'id="lxmx"', 'onclick="saveLaunchCfg()"', 'onclick="loadLaunchCfg()"', "api('/api/launch-config')",
+      'loadLaunchCfg();', 'function setBackLock(', 'function setBackNote(', "post('/api/backups/protect'", 'onclick="setBackLock(',
+      'onclick="setBackNote('].every(s => page.text.includes(s)) &&
+      page.text.includes('oninput="searchAuditSoon()"') && page.text.includes('onclick="searchAudit(true)"') &&
+      page.text.includes('onclick="exportAudit()"') && page.text.includes('function exportAudit()') &&
+      page.text.includes('function searchAuditSoon()') && page.text.includes('value="cleanlogs"') &&
+      page.text.includes('清理旧日志（保留最近 5 份）') &&
+      page.text.includes('const JACT={') && page.text.includes("cleanlogs:'清理旧日志'"),
+    'lcmd/lxmx/saveLaunchCfg/loadLaunchCfg + setBackLock/setBackNote/protect + searchAuditSoon/exportAudit + cleanlogs 选项与中文标签');
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');

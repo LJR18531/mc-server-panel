@@ -1543,7 +1543,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <div class="row"><button class="b go" onclick="bk('fastback')">FastBack 增量快照（快）</button>
   <button class="b" onclick="bk('zip',this)">打包 tar.gz 到 backups\（10-40 秒）</button>
   <button class="b" onclick="bk('prune')">清理旧快照 + 回收磁盘</button></div>
-  <p class="hint">FastBack 存在 <code>server\world\.git</code>，和世界同生共死，只留 6 份，每次关服自动存一份；tar.gz 存在 <code>backups\</code>，用于世界目录整个没了的灾难恢复，也只留 6 份。</p>
+  <p class="hint">FastBack 存在 <code>server\world\.git</code>，和世界同生共死，只留 6 份，每次关服自动存一份；tar.gz 存在 <code>backups\</code>，用于世界目录整个没了的灾难恢复，未锁定的也只留最新 6 份，锁定的备份永久保留、不占保留名额（重要节点可在下面表格里点「锁定」，顺手写条备注）。</p>
   <pre id="bkout" style="display:none"></pre></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-folder"></use></svg> 现有备份</h2><div class="row"><button class="b" onclick="loadBack()">刷新</button></div><div id="bks" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg> 备份能不能真恢复出来（逐份拆开看内容）</h2>
@@ -1587,6 +1587,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <div class="row" style="margin-top:var(--sp-2)"><span class="pill">额外动作</span>
     <select id="jact"><option value="none">只做上面的指令</option><option value="backup">整包备份（多世界 tar.gz + FastBack 快照）</option>
       <option value="drill">做完后自动演练最新备份</option><option value="verifyall">轮询演练还没验过的旧备份</option>
+      <option value="cleanlogs">清理旧日志（保留最近 5 份）</option>
       <option value="restart">再重启服务器</option></select>
     <label class="hint" style="margin:0"><input type="checkbox" id="jen" checked style="vertical-align:-2px"> 启用</label>
     <span class="hint" style="margin:0">时间按面板所在机器的本地时区；远程打开且时区不同请留意</span></div>
@@ -1665,6 +1666,14 @@ body.lowfx #wvbox{background-color:var(--surface)}
     <button class="b go" onclick="savePaths()">保存</button>
     <button class="b" onclick="loadPaths()">重新读取</button>
     <span class="hint" id="pathsnote"></span></div></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-server"></use></svg> 启动服务器的方式</h2>
+  <div class="row"><input id="lcmd" style="flex:1;min-width:260px" placeholder="启动命令：留空 = 自动识别 start.bat / start.sh / run.sh / 启动 jar" aria-label="启动命令">
+   <input id="lxmx" style="width:92px" placeholder="4G" aria-label="Java 最大堆" title="给 java -jar 退化启动用的最大堆，例如 4G / 512M">
+   <button class="b go" onclick="saveLaunchCfg()">保存</button>
+   <button class="b" onclick="loadLaunchCfg()">重新检测</button>
+   <span class="hint" id="launchnote"></span></div>
+  <p class="hint" id="launchplan" style="margin-top:var(--sp-2)"></p>
+  <p class="hint">只在面板点「启动服务器」或看门狗拉起时使用：填了启动命令就照它执行（一整行，适合 <code>java -Xmx8G -jar server.jar nogui</code> 或自定义 bat/sh）；留空则按 <code>start.bat</code> / <code>start.sh</code> / <code>run.sh</code> / 启动 jar 自动识别。保存后写进 <code>panel.config.json</code> 并立即生效，不用重启面板。</p></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-key"></use></svg> 面板登录密码</h2>
   <div class="row" style="gap:var(--sp-2)">
     <input id="cpw_old" type="password" class="gin" style="width:190px" placeholder="当前密码" autocomplete="current-password">
@@ -1840,10 +1849,12 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <div id="crash"></div><div id="crashanalysis" style="margin-top:var(--sp-3)"></div></div>
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-list"></use></svg> 指令审计日志（面板做过的每件事）</h2>
   <div class="row"><button class="b" onclick="loadSec()">刷新</button>
-   <input id="aq" placeholder="搜索：op / 回滚 / 封禁 / ban-ip / 令牌 …" style="width:300px" oninput="searchAudit()">
+   <input id="aq" placeholder="搜索：op / 回滚 / 封禁 / ban-ip / 令牌 …" style="width:300px" oninput="searchAuditSoon()">
+   <button class="b sm" onclick="searchAudit(true)">展开更多</button>
+   <button class="b sm" onclick="exportAudit()">导出筛选结果</button>
    <span class="hint" id="aqstat"></span></div>
   <pre id="audit" style="max-height:300px"></pre>
-  <p class="hint">默认显示最后 50 行；一输入关键字就变成全文件搜索（最多 2000 行，最新的在最上面）。审计文件超过 1.5 MB 会自动只留最后 500 行。</p></div></section>
+  <p class="hint">默认显示最后 50 行（点「展开更多」可看最近 400 行）；一输入关键字就变成全文件搜索（最多 2000 行，最新的在最上面；输入停顿 250ms 才查，不会每敲一个字都扫全文件）。「导出筛选结果」把当前关键字命中的最多 2000 行存成 .txt。审计文件超过 1.5 MB 会自动只留最后 500 行。</p></div></section>
 <!-- ============ 进程 ============ -->
 <section id="s-notify">
    <div class="ptitle"><h2>通知推送</h2><p>出事了怎么通知你：Discord / 钉钉 / 飞书 / 邮件 / 自定义 webhook</p></div><div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-bell"></use></svg> 通知推送</h2>
@@ -2384,7 +2395,7 @@ async function refreshAlertsLive() {
   } catch (e) {}
 }
 every(15000, refreshAlertsLive);
-const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadBack();loadDisk();restoreDoc();loadDrill();},jobs:loadJobsUI,gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
+const LOADERS={over:()=>{loadRecent();loadTimeline();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadBack();loadDisk();restoreDoc();loadDrill();},jobs:loadJobsUI,gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
  // 模组页先出安装卡和已装列表；指纹要逐个读 60 个 jar，健康扫描要重扫日志，都推迟到首屏画完之后。
  // 这是 3.40 的性能优化：打开模组页先看得到东西，再让重活在后排跑。
 LOADERS.mod=()=>{loadMods();loadMarketStatus();loadParity();loadDp();loadAssets();
@@ -5073,13 +5084,14 @@ async function bk(k,el){
  $('bkout').innerHTML=hl((r.out||r.error||'ok')+(r.warn?'\n注意：'+r.warn:''));
  if(r.error)toast('没触发：'+String(r.error).slice(0,60),'err');
  else{toast(r.warn?'已触发，但有警告：'+String(r.warn).slice(0,80):'已触发',r.warn?'warn':'ok');setTimeout(loadBack,k==='zip'?45000:5000);}}catch(e){toast(e.message,'err');} finally{if(el)busyBtn(el,null,false);}}
-async function loadBack(){try{const r=await api('/api/backups');
+let BACK_ZIPS=[];
+async function loadBack(){try{const r=await api('/api/backups');BACK_ZIPS=r.zips||[];
  if(r.lastZip){$('bkout').style.display='block';$('bkout').innerHTML=hl(r.lastZip);}
  const sel=$('vfSel');
- if(sel)sel.innerHTML='<option value="">选一份 tar.gz…</option>'+r.zips.map(z=>`<option value="${esc(z.file)}">${esc(z.file)}（${(z.size/1048576).toFixed(0)} MB，${ago(z.mtime)}）</option>`).join('');
- const wds=r.worlds||[],repos=r.snapRepos||[];
+ if(sel)sel.innerHTML='<option value="">选一份 tar.gz…</option>'+r.zips.map(z=>`<option value="${esc(z.file)}">${z.locked?'[锁定] ':''}${esc(z.file)}（${(z.size/1048576).toFixed(0)} MB，${ago(z.mtime)}）</option>`).join('');
+ const wds=r.worlds||[],repos=r.snapRepos||[],lockN=r.zips.filter(z=>z.locked).length;
  $('bks').innerHTML=`<div class="grid"><div class="kv"><span>FastBack 快照</span><b>${r.snapshots.length} / ${(repos.length||1)*6}</b></div>
- <div class="kv"><span>tar.gz 备份</span><b>${r.zips.length} / 6</b></div>
+ <div class="kv"><span>tar.gz 备份</span><b>${r.zips.length} 份${lockN?' · 锁定 '+lockN:''}</b></div>
  <div class="kv"><span>面板认到的世界</span><b class="clamp2" title="${esc(wds.map(w=>w.label+(w.primary?'（主）':'')).join('、')||'一个都没找到')}">${wds.length?esc(wds.map(w=>w.label+(w.primary?'（主）':'')).join('、')):'<span style="color:var(--warn)">'+ico('warn')+'</span>一个都没找到'}</b></div>
  <div class="kv"><span>git 可执行</span><b style="font-size:var(--fs-1)">${r.git?esc(r.git)+(r.gitVer?'（'+esc(r.gitVer)+'）':''):'<span style="color:var(--err)">'+ico('error')+' 找不到 —— 快照和清理都做不了</span>'}</b></div>
  <div class="kv"><span>自动快照间隔</span><b>${esc((r.fastback||{})['fastback.autoback-wait']||'?')} 分钟</b></div>
@@ -5089,15 +5101,29 @@ async function loadBack(){try{const r=await api('/api/backups');
  ${repos.length>1?'<p class="hint">FastBack 是<b>每个世界一个仓库</b>：'+repos.map(x=>esc(x.label)+' '+x.n+' 份').join(' · ')+'。清理也按世界逐个做（保留上限是每个世界 6 份，不是全部加起来 6 份）。</p>':''}
  ${wds.length>1?'<p class="hint" style="color:var(--warn)">'+ico('warn')+' 这台服有 '+wds.length+' 个世界，整包备份会把它们<b>全打进去</b>；'
    +'要是面板少认了一个，恢复时那个世界就会凭空消失 —— 上面「面板认到的世界」这一格要和游戏里 /gamerule、模组说明对得上。</p>':''}
- <p class="hint">超过 6 份时面板每 60 秒自己清一次：<b>直接删最旧的 git 快照 ref + <code>git gc</code> + <code>git lfs prune</code></b>${r.prune?'（上次：'+esc(String(r.prune).slice(0,120))+'）':''}。
+ <p class="hint">超过 6 份时面板每 60 秒自己清一次：<b>直接删最旧的 git 快照 ref + <code>git gc</code> + <code>git lfs prune</code></b>${r.prune?'（上次：'+esc(String(r.prune).slice(0,120))+'）':''}。tar.gz 未锁定只留最新 6 份，<b>锁定的备份不会自动删除、也不占保留名额</b>。
  实测 FastBack 的 <code>backup prune</code> 走 RCON 是<b>完全哑的</b>（一句输出都没有、也真的不删），所以这里不能依赖它。
  另外 <code>autoback-action</code> 出厂默认是 <code>none</code>（只有关服才存一份，服务器崩了就没有恢复点），现在应为 <code>local</code>。上面「git 可执行」那一格就是结论：写着「找不到」时快照、清理、演练全做不了，只能靠 tar.gz。</p>
- <table style="margin-top:var(--sp-3)"><tr><th>类型</th><th>名称</th><th>包含的世界</th><th>大小</th><th>时间</th></tr>
- ${r.zips.map(z=>`<tr><td><span class="tag o">tar.gz</span></td><td>${esc(z.file)}</td>
+ <table style="margin-top:var(--sp-3)"><tr><th>类型</th><th>名称 / 备注</th><th>包含的世界</th><th>大小</th><th>时间</th><th>保护</th><th></th></tr>
+ ${r.zips.map(z=>`<tr><td><span class="tag o">tar.gz</span></td><td>${esc(z.file)}${z.note?`<div class="hint" style="font-size:var(--fs-1);max-width:240px;white-space:normal;margin-top:2px">${esc(z.note)}</div>`:''}</td>
    <td style="font-size:var(--fs-1)">${z.worlds?esc(z.worlds.join('、')):'<span style="color:var(--warn)">这份是旧版打的，包里有哪些世界没记录</span>'}</td>
    <td>${(z.size/1048576).toFixed(1)} MB</td><td class="mono">${ago(z.mtime)}</td>
-   <td><button class="b sm" onclick="dlBackup('${jslit(z.file)}')">${ico('download')}</button></td></tr>`).join('')}
- ${r.snapshots.map(s=>`<tr><td><span class="tag">FastBack</span></td><td>${esc(s)}</td><td>-</td><td class="mono">-</td><td class="mono">${snapTime(s)?esc(snapTime(s))+'<div class="hint" style="font-size:var(--fs-1)">'+esc(ago(snapTimeMs(s)))+'</div>':'-'}</td><td></td></tr>`).join('')}</table>`;}catch(e){$('bks').textContent=e.message;}}
+   <td>${z.locked?'<span class="tag g" title="已锁定：自动清理不会删除它">已锁定</span>':'<span class="tag">未锁定</span>'}</td>
+   <td style="white-space:nowrap"><button class="b sm" onclick="setBackLock('${jslit(z.file)}',${z.locked?'false':'true'})">${z.locked?'解锁':'锁定'}</button>
+    <button class="b sm" onclick="setBackNote('${jslit(z.file)}')">备注</button>
+    <button class="b sm" onclick="dlBackup('${jslit(z.file)}')">${ico('download')}</button></td></tr>`).join('')}
+ ${r.snapshots.map(s=>`<tr><td><span class="tag">FastBack</span></td><td>${esc(s)}</td><td>-</td><td class="mono">-</td><td class="mono">${snapTime(s)?esc(snapTime(s))+'<div class="hint" style="font-size:var(--fs-1)">'+esc(ago(snapTimeMs(s)))+'</div>':'-'}</td><td></td><td></td></tr>`).join('')}</table>`;}catch(e){$('bks').textContent=e.message;}}
+async function setBackLock(file, locked){
+  if(!locked && !confirm('确定取消锁定 '+file+' 吗？\n取消后它会重新参加自动清理，超过保留份数时可能被删掉。')) return;
+  try{await post('/api/backups/protect',{file,locked}); toast(locked?'已锁定，自动清理会跳过这份备份':'已取消锁定','ok'); await loadBack();}catch(e){toast(e.message,'err');}
+}
+async function setBackNote(file){
+  const z=BACK_ZIPS.find(x=>x.file===file);
+  const v=prompt('给 '+file+' 写一条备注（最多 120 字，留空=清除备注）：', z&&z.note||'');
+  if(v===null) return;
+  if(v.trim().length>120){toast('备注最多 120 个字','err');return;}
+  try{await post('/api/backups/protect',{file,note:v}); toast('备份备注已保存','ok'); await loadBack();}catch(e){toast(e.message,'err');}
+}
 async function dlBackup(f){
   toast('正在取 '+f+'，几十 MB 要等几秒');
   try{
@@ -5164,6 +5190,38 @@ async function savePaths(){const set={};
   $('pathsnote').innerHTML=noteHtml;
   const g=$('guidecard');if(g&&g.style.display!=='none')renderGuide&&renderGuide();
  }catch(e){$('pathsnote').textContent='★没保存：'+e.message;toast('保存失败：'+e.message,'err');}}
+// ---------- 启动命令 / Java 最大堆（设置页；不用改 panel.config.json 了） ----------
+let LAUNCH_CFG=null;
+function paintLaunchPlan(r){
+  const el=$('launchplan'); if(!el)return;
+  const p=r&&r.plan;
+  el.innerHTML=p
+    ? '现在点「启动服务器」/ 看门狗拉起时会执行：<b>'+esc(p.label||'自动识别')+'</b> <code class="mono" style="word-break:break-all">'+esc(p.display||'')+'</code>'
+    : '<span style="color:var(--warn)">'+ico('warn')+' 现在认不出启动方式：没找到启动脚本，也没找到启动 jar。在上面填一条启动命令保存即可。</span>';
+}
+async function loadLaunchCfg(){
+  try{
+    const r=await api('/api/launch-config'); LAUNCH_CFG=r;
+    if($('lcmd'))$('lcmd').value=r.startCommand||'';
+    if($('lxmx'))$('lxmx').value=r.javaXmx||'';
+    if($('launchnote'))$('launchnote').textContent=r.writable?'':'★配置文件写不动（只读或权限不够），只能手动编辑 panel.config.json';
+    paintLaunchPlan(r);
+  }catch(e){
+    if($('launchnote'))$('launchnote').textContent='读不到启动设置：'+e.message;
+    if($('launchplan'))$('launchplan').textContent='';
+  }
+}
+async function saveLaunchCfg(){
+  const body={startCommand:($('lcmd')||{}).value||'',javaXmx:($('lxmx')||{}).value||''};
+  if($('launchnote'))$('launchnote').textContent='保存中…';
+  try{
+    const r=await post('/api/launch-config',body); LAUNCH_CFG=r;
+    if($('lcmd'))$('lcmd').value=r.startCommand||'';
+    if($('lxmx'))$('lxmx').value=r.javaXmx||'';
+    if($('launchnote'))$('launchnote').textContent=r.note||'已保存';
+    paintLaunchPlan(r); toast('启动设置已保存','ok');
+  }catch(e){if($('launchnote'))$('launchnote').textContent='★没保存：'+e.message; toast('保存失败：'+e.message,'err');}
+}
 // ---------- 多服务器 / 首次配置 ----------
 const srvPathArg=s=>encodeURIComponent(String(s||'')).replace(/'/g,'%27');
 let SRVDATA={items:[]};
@@ -6197,11 +6255,34 @@ async function loadDp(fresh){try{const r=await api('/api/datapacks'+(fresh?'?fre
 
 
 // ---------- 安全 ----------
-async function searchAudit(){const q=$('aq').value.trim();
- try{const r=await api('/api/audit?q='+encodeURIComponent(q)+'&limit=400');
-  $('aqstat').textContent=q?('命中 '+r.matched+' / 共 '+r.total+' 条'):'（共 '+r.total+' 条，显示最后 50）';
-  $('audit').innerHTML=hl((q?r.lines:(r.lines.slice(0,50))).join('\n')||'(没有匹配)');
- }catch(e){$('aqstat').textContent=e.message;}}
+async function searchAudit(more){
+ const q=$('aq').value.trim();
+ try{
+  const r=await api('/api/audit?q='+encodeURIComponent(q)+'&limit=400');
+  // 没搜索词时后端只回最近 400 行（最新在前）：默认只展示 50 行，点「展开更多」才展示全部 400 行；
+  // 有搜索词时直接展示命中的全部（最多 400 行，导出另取 2000 行）。
+  const showAll=more===true || !!q;
+  const lines=showAll?r.lines:r.lines.slice(0,50);
+  const stat=q?('命中 '+r.matched+' / 共 '+r.total+' 条'):('共 '+r.total+' 条');
+  $('aqstat').textContent=stat+' · 显示 '+lines.length+' 条'+(r.matched>r.lines.length?'（只看最近 '+r.lines.length+' 条匹配，导出最多 2000 条）':'');
+  $('audit').innerHTML=hl(lines.join('\n')||'(没有匹配)');
+ }catch(e){$('aqstat').textContent=e.message;}
+}
+let AUDIT_Q_TIMER=0;
+function searchAuditSoon(){clearTimeout(AUDIT_Q_TIMER);AUDIT_Q_TIMER=setTimeout(()=>searchAudit(),250);}
+async function exportAudit(){
+ const q=$('aq').value.trim();
+ try{
+  const r=await api('/api/audit?q='+encodeURIComponent(q)+'&limit=2000');
+  const blob=new Blob([(r.lines||[]).join('\n')+'\n'],{type:'text/plain;charset=utf-8'});
+  const a=document.createElement('a'),d=new Date(),p=n=>String(n).padStart(2,'0');
+  a.href=URL.createObjectURL(blob);
+  a.download='mcpanel-audit-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+'.txt';
+  document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},8000);
+  toast('已导出 '+((r.lines||[]).length)+' 条审计记录'+(r.matched>r.lines.length?'（命中 '+r.matched+' 条，最多导出 2000 条）':''),'ok');
+ }catch(e){toast('导出失败：'+e.message,'err');}
+}
 let SECCS=[],SECCRASH=[];
 // 管理员名单：ops.json 直读直改。为什么要有这一张卡 —— 实测 deop 会"回着成功、盘上没变"：
 // 离线服按名字算 UUID，Steve 和 STEVE 是两个人：命令只会碰到缓存里那个名字，盘上另一条谁都删不掉。
@@ -7579,6 +7660,7 @@ async function loadInv(){
 // ==================== 定时任务 ====================
 let JOBS=[], JOBS_LOADED=false;
 const JKIND={daily:'每天',weekly:'每周',interval:'间隔',once:'一次性'};
+const JACT={none:'',backup:'整包备份',drill:'备份演练',verifyall:'轮询演练',restart:'重启服务器',cleanlogs:'清理旧日志'};
 const WDNAME=['一','二','三','四','五','六','日'];
 function jwhen(j){
   if(j.kind==='daily')return '每天 '+j.at;
@@ -7614,7 +7696,7 @@ function renderJobs(){
     `<td>${esc2(jwhen(j))}</td>`+
     `<td class="mono">${jnext(j)}</td>`+
     `<td class="mono">${j.lastRun?esc2(ago(j.lastRun)):'<span class="hint">没跑过</span>'}${j.history&&j.history.length?'<br><span class="tag '+(j.history[0].ok?'g':'r')+'">上次'+(j.history[0].ok?'成功':'失败')+'</span>':''}${histHtml}</td>`+
-    `<td class="mono" style="font-size:var(--fs-1);max-width:330px;word-break:break-all">${(j.cmds||[]).map(esc2).join('<br>')||'<span class="hint">（无指令）</span>'}${j.act&&j.act!=='none'?'<br><b>+'+esc2(j.act)+'</b>':''}</td>`+
+    `<td class="mono" style="font-size:var(--fs-1);max-width:330px;word-break:break-all">${(j.cmds||[]).map(esc2).join('<br>')||'<span class="hint">（无指令）</span>'}${j.act&&j.act!=='none'?'<br><b>+'+(JACT[j.act]||esc2(j.act))+'</b>':''}</td>`+
     `<td>${j.lastError?'<span class="tag r">出错</span>':'<span class="tag '+(j.enabled?'g':'')+'">'+(j.enabled?'待命':'停用')+'</span>'}${j.missed?'<span class="tag y">顺延 '+j.missed+' 次</span>':''}</td>`+
     `<td style="white-space:nowrap"><button class="b sm" onclick="jobAct('${jslit(j.id)}','run')">立刻跑</button>`+
     (j.kind==='once'&&!j.nextRun?'<span class="tag">已结束</span>':`<button class="b sm" onclick="jobAct('${jslit(j.id)}','toggle')">${j.enabled?'停用':'启用'}</button>`)+
@@ -7718,7 +7800,8 @@ const JOBPRESET=[
   ['每小时公屏报活',['say 服务器运行正常，在线 @a 人'],'none'],
   ['每晚清理掉落物',['say 30 秒后清理地上的掉落物','kill @e[type=item]'],'none'],
   ['每天 05:10 备份演练（真解包最新 tar.gz）',[],'drill'],
-  ['每周一 05:30 轮询演练旧备份（每个包一生验一次）',[],'verifyall']
+  ['每周一 05:30 轮询演练旧备份（每个包一生验一次）',[],'verifyall'],
+  ['每天 05:20 清理旧日志（保留最近 5 份）',[],'cleanlogs']
 ];
 function fillJob(p){
   // 套模板 = 新建一条，不能继承"正在修改 A"的 dataset.id，否则点模板再保存会把 A 悄悄改成模板内容。
@@ -7731,7 +7814,7 @@ function fillJob(p){
   else if(/^每周/.test(p[0])){$('jkind').value='weekly';}
   else $('jkind').value='daily';
   if(p[0].match(/04:30/))$('jat').value='04:30';if(p[0].match(/05:00/))$('jat').value='05:00';
-  if(p[0].match(/05:10/))$('jat').value='05:10';if(p[0].match(/05:30/))$('jat').value='05:30';
+  if(p[0].match(/05:10/))$('jat').value='05:10';if(p[0].match(/05:20/))$('jat').value='05:20';if(p[0].match(/05:30/))$('jat').value='05:30';
   if(p[0].match(/每晚/))$('jat').value='23:30';
   jkindChanged();
 }
