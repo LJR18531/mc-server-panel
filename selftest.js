@@ -4480,6 +4480,24 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
         sLoopOff && sLoopOff.loop === true && /尚未确认生效/.test(sLoopOff.why) && !oldWording,
       JSON.stringify({ on: vOn.suspicious.map(s => [s.ip, s.why]), off: vOff.suspicious.map(s => [s.ip, s.why]) }));
   } catch (e) { ok('管理员进服告警按真实日志来源和真实 IP 状态措辞：不再把所有来源说成穿透 127.0.0.1', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  {
+    let pvErr = '';
+    try {
+      const vmP = require('vm');
+      const cxP = vmP.createContext({});
+      vmP.runInContext(grab5(src, 'pvPaletteName') + '\n' + grab5(src, 'pvHsl') + '\n' + grab5(src, 'pvBlockLook'), cxP);
+      const pvGrass = cxP.pvBlockLook('minecraft:grass_block');
+      const pvWater = cxP.pvBlockLook('water');
+      const pvTorch = cxP.pvBlockLook('minecraft:torch');
+      const pvRoute = src.slice(src.indexOf("u.pathname === '/api/playerview'"), src.indexOf("u.pathname === '/api/online'"));
+      const pvOk = !!pvGrass && pvGrass.c[1] > pvGrass.c[0] && !!pvWater && pvWater.f === 2 && pvTorch === null &&
+        /pvLivePose\(pn\)/.test(pvRoute) && /pvSavedPose\(pn\)/.test(pvRoute) && /pvBuildVolume\(pose\)/.test(pvRoute) &&
+        /id="pv"/.test(page.text) && /function pvRender\(/.test(page.text) && /function pvDecodeB64\(/.test(page.text) &&
+        /function pvOpen\(/.test(page.text) && /\/api\/playerview\?name=/.test(page.text) && /pvOpen\('/.test(page.text);
+      ok('玩家第一人称视角：服务端按实时姿态读区块并滤掉火把等非整格装饰，浏览器本地渲染且不依赖客户端上传', pvOk,
+        pvErr || JSON.stringify({ g: pvGrass, w: pvWater, t: pvTorch, route: pvRoute.length }));
+    } catch (e) { ok('玩家第一人称视角：服务端按实时姿态读区块并滤掉火把等非整格装饰，浏览器本地渲染且不依赖客户端上传', false, '抛错 ' + String(e.message || e).slice(0, 120)); }
+  }
   try {
     const vm11 = require('vm');
     const cx11r = vm11.createContext({ json: () => ({ active: '/srv/a', list: [{ dir: '/srv/a', name: 'A' }, { dir: 123 }, { dir: {} }, { dir: '   ' }, null] }), path, SERVERS_F: 'servers.json' });

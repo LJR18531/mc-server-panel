@@ -6776,16 +6776,27 @@ function auditTail(n) {
 }
 
 // ---- 世界出生点：26.3 没有 /worldspawn 指令，只能从 level.dat 读 ----
-function readNBT(file) {
+function readNBT(file, opts) {
   const NBT_MAX_FILE = 64 * 1024 * 1024, NBT_MAX_COUNT = 2000000, NBT_MAX_DEPTH = 512;
-  let st0;
-  try { st0 = fs.statSync(file); } catch (e) { throw e; }
-  if (!st0.isFile()) throw new Error('NBT 不是普通文件');
-  if (st0.size > NBT_MAX_FILE) throw new Error('NBT 文件过大（上限 64 MB）');
-  let buf = fs.readFileSync(file);
-  if (buf[0] === 0x1f && buf[1] === 0x8b) {
-    try { buf = zlib.gunzipSync(buf, { maxOutputLength: NBT_MAX_FILE }); }
-    catch (e) { throw new Error('NBT gzip 解压失败或解压后过大'); }
+  // 第二参数 bigLongs：区块 block_states.data 的位打包必须保留 64 位整型精度，普通 Number 会在 >2^53 丢位；
+  // 其余调用方（level.dat / 玩家档案 / 自检）不传，仍返回 Number，保持原契约。
+  const bigLongs = !!(opts && opts.bigLongs);
+  let buf;
+  if (typeof file === 'string') {
+    let st0;
+    try { st0 = fs.statSync(file); } catch (e) { throw e; }
+    if (!st0.isFile()) throw new Error('NBT 不是普通文件');
+    if (st0.size > NBT_MAX_FILE) throw new Error('NBT 文件过大（上限 64 MB）');
+    buf = fs.readFileSync(file);
+    if (buf[0] === 0x1f && buf[1] === 0x8b) {
+      try { buf = zlib.gunzipSync(buf, { maxOutputLength: NBT_MAX_FILE }); }
+      catch (e) { throw new Error('NBT gzip 解压失败或解压后过大'); }
+    }
+  } else {
+    if (!file || typeof file.length !== 'number' || typeof file.readInt32BE !== 'function')
+      throw new Error('NBT 数据无效');
+    if (file.length > NBT_MAX_FILE) throw new Error('NBT 数据过大（上限 64 MB）');
+    buf = file;
   }
   let p = 0;
   // 所有读取统一先查剩余字节：截断/伪造长度必须抛受控错误，而不是让 Buffer.read* 抛 RangeError 或静默读出空字符串。
@@ -6828,7 +6839,13 @@ function readNBT(file) {
       return o;
     }
     if (t === 11) { const n = cnt(i32()); if (n > Math.floor((buf.length - p) / 4)) throw new Error('NBT 数组长度超过剩余数据'); const a = []; for (let i = 0; i < n; i++) a.push(i32()); return a; }
-    if (t === 12) { const n = cnt(i32()); if (n > Math.floor((buf.length - p) / 8)) throw new Error('NBT 数组长度超过剩余数据'); const a = []; for (let i = 0; i < n; i++) a.push(i64()); return a; }   // TAG_Long_Array：以前缺这一支，带长整数组的 level.dat 直接解析失败
+    if (t === 12) {
+      const n = cnt(i32()); if (n > Math.floor((buf.length - p) / 8)) throw new Error('NBT 数组长度超过剩余数据');
+      const a = [];
+      if (bigLongs) { for (let i = 0; i < n; i++) { a.push(buf.readBigInt64BE(p)); p += 8; } }
+      else { for (let i = 0; i < n; i++) a.push(i64()); }
+      return a;
+    }   // TAG_Long_Array：以前缺这一支，带长整数组的 level.dat 直接解析失败
     throw new Error('未知 NBT 标签类型 ' + t);
   };
   const rt = rb();
@@ -6849,6 +6866,282 @@ function worldSpawn() {
   } catch (e) { v = null; }
   spawnCache = { at: Date.now(), val: v };
   return v;
+}
+// ---- 玩家第一人称视角：服务端读区块 + 实时姿态，浏览器本地光线步进渲染 ----
+// 不用客户端上传截图：区块按需从 .mca 读（只读头表 + 该区块扇区，带 LRU），玩家姿态从 RCON 现取；
+// 输出一个小体积方块盒（1 字节/格 + base64）给浏览器，由 Canvas 2D 逐像素做 DDA 光线步进。
+const PV_R = 24, PV_DOWN = 12, PV_UP = 22;
+const PV_CHUNK_CACHE = new Map();
+const PV_CHUNK_CACHE_MAX = 160;
+let PV_BIG0 = null;
+function pvBig0() { if (PV_BIG0 === null) { try { PV_BIG0 = BigInt(0); } catch (e) { PV_BIG0 = 0; } } return PV_BIG0; }
+function pvPaletteName(e) {
+  if (typeof e === 'string') return e;
+  if (e && typeof e === 'object') return String(e[''] || e.id || e.Name || e.name || '');
+  return '';
+}
+function pvDimensionDir(dim) {
+  const base = path.resolve(worldDir());
+  const raw = String(dim || 'minecraft:overworld').trim().replace(/^"|"$/g, '');
+  let ns = 'minecraft', id = raw;
+  const ci = raw.indexOf(':');
+  if (ci >= 0) { ns = raw.slice(0, ci) || 'minecraft'; id = raw.slice(ci + 1); }
+  if (!ns || !id || !/^[A-Za-z0-9_.-]+$/.test(ns) || !/^[A-Za-z0-9_./-]+$/.test(id) || id.split('/').includes('..')) return null;
+  const cands = [path.join(base, 'dimensions', ns, id)];
+  if (ns === 'minecraft' && id === 'overworld') cands.push(base);
+  if (ns === 'minecraft' && id === 'the_nether') cands.push(path.join(base, 'DIM-1'));
+  if (ns === 'minecraft' && id === 'the_end') cands.push(path.join(base, 'DIM1'));
+  for (const p of cands) {
+    try {
+      const r = path.resolve(p);
+      if (r !== base && !r.startsWith(base + path.sep)) continue;
+      if (fs.existsSync(path.join(r, 'region')) && fs.statSync(path.join(r, 'region')).isDirectory()) return r;
+    } catch (e) {}
+  }
+  return null;
+}
+function pvChunk(world, cx, cz) {
+  const rx = Math.floor(cx / 32), rz = Math.floor(cz / 32);
+  const file = path.join(world, 'region', 'r.' + rx + '.' + rz + '.mca');
+  let meta;
+  try { const st = fs.statSync(file); meta = st.mtimeMs + ':' + st.size; } catch (e) { return null; }
+  const key = file + '|' + cx + ',' + cz + '|' + meta;
+  if (PV_CHUNK_CACHE.has(key)) {
+    const hit = PV_CHUNK_CACHE.get(key); PV_CHUNK_CACHE.delete(key); PV_CHUNK_CACHE.set(key, hit); return hit;
+  }
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const lx = ((cx % 32) + 32) % 32, lz = ((cz % 32) + 32) % 32;
+    const head = Buffer.alloc(4);
+    if (fs.readSync(fd, head, 0, 4, (lx + lz * 32) * 4) < 4) return null;
+    const loc = head.readUInt32BE(0);
+    if (!loc) return null;
+    const sector = loc >>> 8, count = loc & 0xff;
+    if (sector < 2 || !count) return null;
+    const want = Math.min(count * 4096, 16 * 1024 * 1024);
+    const block = Buffer.alloc(want);
+    const got = fs.readSync(fd, block, 0, want, sector * 4096);
+    if (got < 5) return null;
+    const len = block.readUInt32BE(0);
+    if (len < 1 || len > got - 5) return null;
+    const comp = block[4];
+    let data = block.subarray(5, 5 + len);
+    if (comp === 1) data = zlib.gunzipSync(data, { maxOutputLength: 16 * 1024 * 1024 });
+    else if (comp === 2) data = zlib.inflateSync(data, { maxOutputLength: 16 * 1024 * 1024 });
+    else if (comp === 3) { /* uncompressed */ }
+    else return null;
+    const nbt = readNBT(data, { bigLongs: true });
+    const root = nbt && nbt.root && typeof nbt.root === 'object' ? nbt.root : null;
+    if (!root) return null;
+    const sections = Object.create(null);
+    for (const s of (Array.isArray(root.sections) ? root.sections : [])) {
+      if (!s || s.Y === undefined || !s.block_states) continue;
+      const bs = s.block_states;
+      const pal = Array.isArray(bs.palette) ? bs.palette.map(pvPaletteName) : [];
+      if (!pal.length) continue;
+      sections[Number(s.Y)] = {
+        pal,
+        bits: Math.max(4, Math.ceil(Math.log2(Math.max(1, pal.length)))),
+        data: Array.isArray(bs.data) ? bs.data : null
+      };
+    }
+    const out = { sections };
+    PV_CHUNK_CACHE.set(key, out);
+    if (PV_CHUNK_CACHE.size > PV_CHUNK_CACHE_MAX) PV_CHUNK_CACHE.delete(PV_CHUNK_CACHE.keys().next().value);
+    return out;
+  } catch (e) { return null; }
+  finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (e) {} }
+}
+function pvSectionIndices(sec) {
+  if (sec.idx) return sec.idx;
+  const a = new Uint16Array(4096);
+  const pal = sec.pal || [], data = sec.data;
+  if (!data || !data.length || pal.length <= 1) { sec.idx = a; return a; }
+  const bits = sec.bits || 4, per = Math.floor(64 / bits), mask = (1 << bits) - 1;
+  const B32 = BigInt(32), M32 = BigInt(0xffffffff);
+  let k = 0;
+  for (let li = 0; li < data.length && k < 4096; li++) {
+    const raw = data[li];
+    let lo = 0, hi = 0;
+    try {
+      const v = typeof raw === 'bigint' ? raw : BigInt(Math.trunc(Number(raw) || 0));
+      lo = Number(v & M32) >>> 0;
+      hi = Number((v >> B32) & M32) >>> 0;
+    } catch (e) {}
+    for (let j = 0; j < per && k < 4096; j++, k++) {
+      const o = j * bits;
+      let id;
+      if (o >= 32) id = (hi >>> (o - 32)) & mask;
+      else if (o + bits <= 32) id = (lo >>> o) & mask;
+      else id = ((lo >>> o) | (hi << (32 - o))) & mask;
+      a[k] = id < pal.length ? id : 0;
+    }
+  }
+  sec.idx = a;
+  return a;
+}
+function pvHsl(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+  const r = h < 60 ? c : h < 120 ? x : h < 180 ? 0 : h < 240 ? 0 : h < 300 ? x : c;
+  const g = h < 60 ? x : h < 120 ? c : h < 180 ? c : h < 240 ? x : h < 300 ? 0 : 0;
+  const b = h < 60 ? 0 : h < 120 ? 0 : h < 180 ? x : h < 240 ? c : h < 300 ? c : x;
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+function pvBlockLook(name) {
+  const n = String(name || '').replace(/^minecraft:/, '');
+  if (!n || /^(air|cave_air|void_air|structure_void|barrier|light|moving_piston)$/.test(n)) return null;
+  // 第一视角光线步进按整格方块求交：火把、门、栅栏、花草等非整格装饰如果按整格画会变成一堵墙，直接当空气跳过。
+  if (/(torch|lantern|candle|button|lever|sign|banner|pressure_plate|tripwire|redstone_wire|repeater|comparator|rail|door|trapdoor|fence|gate|glass_pane|iron_bars|ladder|vine|sapling|fern|tall_grass|short_grass|dandelion|poppy|tulip|orchid|allium|cornflower|lily|flower_pot|seagrass|kelp|sugar_cane|sweet_berry|crop|wheat|carrots|potatoes|beetroots|stem|nether_wart|berry|bush|mushroom$|fungus|roots$|sprouts|lichen|carpet|chain$|bell$|skull|head$|bed$|brewing_stand|cauldron|composter|lectern|anvil|daylight_detector|hopper$|snow$)/.test(n)) return null;
+  const EX = {
+    grass_block: [116, 168, 78], dirt: [134, 96, 67], coarse_dirt: [128, 91, 63], rooted_dirt: [144, 104, 76],
+    podzol: [116, 86, 54], mycelium: [125, 112, 126], farmland: [97, 66, 44], dirt_path: [150, 128, 90], path: [150, 128, 90],
+    stone: [138, 138, 138], cobblestone: [116, 116, 116], deepslate: [76, 76, 80], cobbled_deepslate: [92, 92, 96],
+    granite: [154, 106, 90], diorite: [188, 188, 188], andesite: [132, 132, 132], tuff: [108, 109, 104],
+    sand: [219, 207, 160], red_sand: [186, 110, 66], gravel: [132, 126, 122], clay: [159, 164, 179],
+    water: [52, 110, 190], lava: [214, 92, 24], ice: [145, 183, 230], packed_ice: [129, 163, 214],
+    snow: [238, 242, 245], snow_block: [240, 244, 248], powder_snow: [230, 240, 248],
+    bedrock: [45, 45, 45], obsidian: [24, 18, 34], crying_obsidian: [42, 26, 76], netherrack: [112, 54, 54],
+    soul_sand: [82, 63, 51], soul_soil: [75, 58, 48], end_stone: [218, 216, 162], prismarine: [94, 150, 148],
+    glass: [190, 220, 230], tinted_glass: [50, 50, 60], glowstone: [240, 210, 130],
+    oak_planks: [166, 132, 84], birch_planks: [196, 179, 123], spruce_planks: [114, 84, 51],
+    jungle_planks: [160, 114, 80], acacia_planks: [168, 91, 50], dark_oak_planks: [78, 53, 32], bamboo_planks: [194, 168, 88],
+    oak_log: [110, 88, 57], birch_log: [216, 214, 205], spruce_log: [75, 57, 35], jungle_log: [98, 78, 46], dark_oak_log: [56, 42, 26],
+    oak_leaves: [74, 128, 52], birch_leaves: [111, 153, 73], spruce_leaves: [58, 94, 55], dark_oak_leaves: [62, 106, 50],
+    bricks: [150, 82, 68], stone_bricks: [123, 123, 123], mossy_stone_bricks: [98, 122, 92],
+    deepslate_bricks: [74, 74, 78], sandstone: [208, 192, 145], red_sandstone: [186, 110, 66],
+    terracotta: [152, 94, 68], white_terracotta: [210, 178, 161], black_terracotta: [37, 23, 16],
+    torch: [255, 210, 90], wall_torch: [255, 210, 90], lantern: [255, 220, 120], soul_lantern: [170, 220, 220],
+    crafting_table: [156, 118, 72], furnace: [115, 115, 115], chest: [166, 124, 50], bookshelf: [140, 108, 72],
+    iron_block: [220, 220, 220], gold_block: [240, 205, 70], diamond_block: [90, 210, 210],
+    emerald_block: [70, 200, 110], redstone_block: [200, 45, 45], quartz_block: [235, 230, 220],
+    copper_block: [190, 110, 80], amethyst_block: [150, 105, 200], lapis_block: [40, 80, 190],
+    coal_block: [28, 28, 28], hay_block: [190, 160, 50], pumpkin: [196, 120, 30], melon: [120, 150, 40],
+    moss_block: [105, 140, 54], cactus: [70, 130, 55], bamboo_block: [144, 160, 64],
+    rail: [130, 125, 120], ladder: [150, 120, 80], vine: [70, 120, 50]
+  };
+  if (EX[n]) return { c: EX[n], f: n === 'water' ? 2 : (/^(torch|wall_torch|lantern|soul_lantern|glowstone)$/.test(n) ? 3 : 0) };
+  if (/water|bubble_column/.test(n)) return { c: [52, 110, 190], f: 2 };
+  if (/lava|magma/.test(n)) return { c: [214, 92, 24], f: 3 };
+  if (/_leaves$/.test(n)) return { c: [76, 132, 58], f: 0 };
+  if (/_planks$/.test(n)) return { c: [162, 128, 82], f: 0 };
+  if (/(_log|_wood|_stem|_hyphae)$/.test(n)) return { c: [102, 82, 55], f: 0 };
+  if (/(_wool|_carpet|_concrete|_concrete_powder)$/.test(n)) {
+    const WC = { white: [235, 235, 235], orange: [224, 130, 50], magenta: [190, 90, 180], light_blue: [100, 170, 220],
+      yellow: [240, 210, 70], lime: [120, 200, 60], pink: [240, 150, 180], gray: [90, 95, 100], light_gray: [170, 172, 175],
+      cyan: [50, 160, 170], purple: [130, 70, 180], blue: [60, 90, 180], brown: [115, 80, 55], green: [80, 130, 60],
+      red: [170, 50, 50], black: [36, 36, 40] };
+    const k = Object.keys(WC).find(x => n.startsWith(x + '_'));
+    return { c: k ? WC[k] : [150, 150, 150], f: 0 };
+  }
+  if (/(_ore$|ore_)/.test(n)) return { c: [124, 124, 128], f: 0 };
+  if (/(glass|pane)/.test(n)) return { c: [190, 220, 230], f: 0 };
+  if (/(torch|candle|lantern|glowstone|shroomlight|froglight|sea_lantern)/.test(n)) return { c: [245, 210, 110], f: 3 };
+  if (/(grass|moss|fern|vine|lily|bush|bamboo|sugar_cane|flower|poppy|dandelion|tulip|orchid|allium|cornflower|rose|berries|sapling)/.test(n)) return { c: [94, 150, 64], f: 0 };
+  if (/(snow|ice)/.test(n)) return { c: [222, 236, 245], f: 0 };
+  if (/(sand|sandstone|quartz)/.test(n)) return { c: [212, 198, 158], f: 0 };
+  if (/(brick|terracotta|mud)/.test(n)) return { c: [146, 92, 74], f: 0 };
+  if (/(stone|deepslate|andesite|granite|diorite|tuff|cobble|copper|iron_block|gold_block|diamond_block|emerald_block)/.test(n)) return { c: [125, 125, 127], f: 0 };
+  if (/(wood|fence|door|trapdoor|sign|planks|log)/.test(n)) return { c: [146, 112, 70], f: 0 };
+  let h = 0; for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  return { c: pvHsl(h % 360, 0.22, 0.45), f: 0 };
+}
+function pvBuildVolume(pose) {
+  const world = pvDimensionDir(pose.dim);
+  if (!world) throw new Error('找不到维度「' + String(pose.dim || '?') + '」的区块目录');
+  const pos = pose.pos || [];
+  if (pos.length < 3 || !pos.slice(0, 3).every(Number.isFinite)) throw new Error('玩家位置无效');
+  const eye = [Number(pos[0]), Number(pos[1]) + 1.62, Number(pos[2])];
+  const bx = Math.floor(eye[0]), by = Math.floor(eye[1]), bz = Math.floor(eye[2]);
+  const minX = bx - PV_R, maxX = bx + PV_R, minY = by - PV_DOWN, maxY = by + PV_UP, minZ = bz - PV_R, maxZ = bz + PV_R;
+  const dx = maxX - minX + 1, dy = maxY - minY + 1, dz = maxZ - minZ + 1;
+  const vol = new Uint8Array(dx * dy * dz);
+  const colors = [[0, 0, 0]], flags = [0];
+  const palMap = new Map();
+  const paletteId = rawName => {
+    const key = String(rawName || '').replace(/^minecraft:/, '');
+    if (!key) return 0;
+    if (palMap.has(key)) return palMap.get(key);
+    const look = pvBlockLook(key);
+    if (!look) { palMap.set(key, 0); return 0; }
+    if (colors.length >= 256) { palMap.set(key, 1); return 1; }
+    const id = colors.length;
+    colors.push(look.c.map(v => Math.max(0, Math.min(255, Math.round(v)))));
+    flags.push(look.f || 0);
+    palMap.set(key, id);
+    return id;
+  };
+  const cx0 = Math.floor(minX / 16), cx1 = Math.floor(maxX / 16);
+  const cz0 = Math.floor(minZ / 16), cz1 = Math.floor(maxZ / 16);
+  for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
+    const ch = pvChunk(world, cx, cz);
+    if (!ch) continue;
+    for (const ys of Object.keys(ch.sections)) {
+      const Y = Number(ys);
+      const y0 = Math.max(minY, Y * 16), y1 = Math.min(maxY, Y * 16 + 15);
+      if (y0 > y1) continue;
+      const x0 = Math.max(minX, cx * 16), x1 = Math.min(maxX, cx * 16 + 15);
+      const z0 = Math.max(minZ, cz * 16), z1 = Math.min(maxZ, cz * 16 + 15);
+      const sec = ch.sections[ys], idx = pvSectionIndices(sec), pal = sec.pal || [];
+      const ids = new Uint8Array(pal.length);
+      for (let i = 0; i < pal.length; i++) ids[i] = paletteId(pal[i]);
+      for (let y = y0; y <= y1; y++) {
+        const ly = (y & 15) << 8;
+        for (let z = z0; z <= z1; z++) {
+          const lz = (z & 15) << 4;
+          const base = ((y - minY) * dz + (z - minZ)) * dx - minX;
+          for (let x = x0; x <= x1; x++) {
+            const sid = idx[((x & 15) + lz + ly)] || 0;
+            const gid = ids[sid] || 0;
+            if (gid) vol[base + x] = gid;
+          }
+        }
+      }
+    }
+  }
+  const meta = {
+    name: pose.name,
+    dim: String(pose.dim || 'minecraft:overworld').replace(/^minecraft:/, ''),
+    pos: pos.slice(0, 3).map(Number),
+    eye,
+    rot: Array.isArray(pose.rot) && pose.rot.length >= 2 ? pose.rot.slice(0, 2).map(Number) : [0, 0],
+    source: pose.source || 'live'
+  };
+  return {
+    pose: meta,
+    origin: [minX, minY, minZ],
+    size: [dx, dy, dz],
+    colors, flags,
+    data: Buffer.from(vol.buffer, vol.byteOffset, vol.byteLength).toString('base64')
+  };
+}
+async function pvLivePose(name) {
+  if (!rconConfigured()) throw new Error('RCON 未配置');
+  const vals = await rcon.run(['Pos', 'Rotation', 'Dimension'].map(t => 'data get entity ' + name + ' ' + t));
+  const strip = s => String(s == null ? '' : s).replace(/^.*?:\s*/, '').trim();
+  const bracketNums = s => {
+    const t = strip(s);
+    const m = t.match(/\[([^\]]*)\]/);
+    const body = m ? m[1] : t;
+    const nums = body.match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+    return nums ? nums.map(Number) : [];
+  };
+  const pos = bracketNums(vals[0]).slice(0, 3);
+  if (pos.length < 3 || !pos.every(Number.isFinite)) throw new Error('没读到玩家实时位置');
+  const rotRaw = bracketNums(vals[1]);
+  const rot = [Number.isFinite(rotRaw[0]) ? rotRaw[0] : 0, Number.isFinite(rotRaw[1]) ? rotRaw[1] : 0];
+  const rawDim = strip(vals[2]);
+  const q = rawDim.match(/"([^"]+)"/);
+  const dim = q ? q[1] : (rawDim || 'minecraft:overworld');
+  return { name, pos, rot, dim, source: 'live' };
+}
+function pvSavedPose(name) {
+  try {
+    const p = playerProfile(name);
+    if (p && p.found && Array.isArray(p.pos) && p.pos.length === 3 && p.pos.every(Number.isFinite))
+      return { name, pos: p.pos.map(Number), rot: Array.isArray(p.rot) && p.rot.length >= 2 ? p.rot.slice(0, 2).map(Number) : [0, 0], dim: p.dim || 'minecraft:overworld', source: 'saved' };
+  } catch (e) {}
+  return null;
 }
 // ---- 离线玩家档案：直接读 players/data/<离线UUID>.dat，人不在线也能看 ----
 function itemBrief(it) {
@@ -9505,6 +9798,27 @@ WantedBy=multi-user.target
       const m = raw.match(/(\d+)\s*(?:\/|of a max of)\s*(\d+)/i);
       const names = (raw.split('online:')[1] || '').split(',').map(s => s.trim()).filter(Boolean);
       return send(200, { raw, online: m ? +m[1] : 0, max: m ? +m[2] : 0, names });
+    }
+
+    // 第一人称视角：RCON 取实时坐标/朝向 + 服务端读区块，交给浏览器本地渲染，不需要客户端上传截图
+    if (u.pathname === '/api/playerview') {
+      const pn = safeName(u.searchParams.get('name'));
+      if (!pn) return send(400, { error: '名字不合法（字母数字下划线 2-16 位）' });
+      let pose = null, live = false, pwarn = '';
+      try { pose = await pvLivePose(pn); live = true; }
+      catch (e) { pwarn = String(e && e.message || e); }
+      if (!pose) {
+        const saved = pvSavedPose(pn);
+        if (saved) { pose = saved; pwarn = '玩家当前不在线或读不到实时位置，显示的是存档里的上次视角'; }
+      }
+      if (!pose) return send(404, { error: '看不到 ' + pn + ' 的视角：玩家不在线，存档里也没有带坐标的角色数据' + (pwarn ? '（' + pwarn.slice(0, 90) + '）' : '') });
+      try {
+        const view = pvBuildVolume(pose);
+        view.name = pn; view.online = live; view.warning = pwarn; view.at = Date.now();
+        return send(200, view);
+      } catch (e) {
+        return send(500, { error: '生成视角失败：' + String(e && e.message || e).slice(0, 120) });
+      }
     }
 
     // 在线玩家逐个补全属性：一次连接把 7 个标签全问了（原来 8 条指令 = 8 条连接，日志会被自己刷屏）
