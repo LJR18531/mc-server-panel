@@ -7657,6 +7657,36 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     page.text.includes("if (typeof renderBack === 'function' && BACK_R) renderBack();"),
     'bkkeep/lgkeep/saveRetention/loadRetention + bkq/bklockonly/renderBackTable/delBackup + paintJobPresets 与引导卡动态份数、启动/备份失败保护、超限清理与演练状态');
 
+  {
+    let pxOk = false, pxDetail = '';
+    try {
+      const vmx = require('vm');
+      const store = {};
+      const cx = vmx.createContext({ localStorage: {
+        getItem: k => Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null,
+        setItem: (k, v) => { store[k] = String(v); }
+      } });
+      vmx.runInContext("const PALREC_KEY='mcpanel_pal_recent_v1';\n" +
+        ['palRecent', 'palRemember', 'palFilter'].map(n => grab5(page.text, n)).join('\n'), cx);
+      ['A', 'B', 'A', 'C', 'D', 'E', 'F', 'G'].forEach(x => cx.palRemember(x));
+      const rec = cx.palRecent();
+      const list = [['备份与恢复', 'page back db 备份'], ['做一次恢复演练（真解包）', 'drill 演练 恢复'],
+        ['清理超限备份（先预览再确认）', 'trim 清理 备份'], ['清理旧日志', 'log 日志 清理']];
+      const f1 = cx.palFilter(list, '备份 清理'), f2 = cx.palFilter(list, '  演练  '), f3 = cx.palFilter(list, '');
+      pxOk = Array.isArray(rec) && rec.length === 6 && rec[0] === 'G' && rec[5] === 'A' && !rec.includes('B') &&
+        f1.length === 1 && f1[0][0] === '清理超限备份（先预览再确认）' &&
+        f2.length === 1 && f2[0][0] === '做一次恢复演练（真解包）' && f3.length === 4;
+      pxDetail = '最近=' + rec.join(',') + ' 多词=' + f1.length + ' 单词=' + f2.length + ' 空=' + f3.length;
+    } catch (e) { pxDetail = '抛错 ' + e.message; }
+    const wiring = ['id="refreshbtn"', 'onclick="refreshPage()"', 'function refreshPage(', 'function backTopNow(', 'function paintBackTop(',
+      'id="backtop"', 'Alt+R', 'const changed=CURTAB!==k;', "de.style.scrollBehavior='auto';window.scrollTo(0,0)",
+      'class="b sm drill-row-btn"', 'onclick="drillB(', 'async function drillB(pick)', 'loadDrill(true)',
+      'const PALREC_KEY=', 'function palRemember(', 'function palAll(', '最近使用 ', '清理超限备份（先预览再确认）', '对备份做恢复演练（真解包）',
+      "e.altKey&&!e.ctrlKey&&!e.metaKey&&(e.key==='r'||e.key==='R')"].every(s => page.text.includes(s));
+    ok('操作体验增强：命令面板多关键词与最近使用、全局刷新/Alt+R、换页回顶与回到顶部、备份逐行演练接线完整',
+      pxOk && wiring, pxDetail + ' wiring=' + wiring);
+  }
+
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',
     '这台机器还没指到服务端目录，条数本来就比全量少（README 那个数字是全量跑的）');
   else ok('README 写的自检条数 = 本轮实测条数（文档里的数字不许手写）',

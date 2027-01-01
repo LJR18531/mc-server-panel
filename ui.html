@@ -394,6 +394,12 @@ pre .e{color:var(--err)}pre .w{color:var(--warn)}pre .g{color:var(--ok)}
 .tst.err::before{background:var(--err)}.tst.ok::before{background:var(--ok)}
 /* 「清掉了，但有几条我没敢清」这种话不是成功，也不至于报错 —— 用警告档，别用绿点糊过去 */
 .tst.warn::before{background:var(--warn)}
+/* 长页面（备份/日志/配置表格）滚到一半才出现的回到顶部按钮；平时不占地方 */
+#backtop{position:fixed;right:var(--sp-5);bottom:calc(var(--sp-5) + 56px);z-index:40;display:none;background:var(--surface);box-shadow:var(--sh-2)}
+#backtop.on{display:inline-flex}
+#refreshbtn .ic{transition:transform .4s var(--ease)}
+#refreshbtn.rfspin .ic{transform:rotate(360deg)}
+@media (max-width:720px){.rf-txt{display:none}}
 @keyframes in{from{opacity:0;transform:translateY(12px) scale(.98)}}
 
 /* ---------- 过渡 ---------- */
@@ -1108,6 +1114,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <button class="b sm" id="themebtn" onclick="cycleTheme()" title="浅色 → 深色 → 跟随系统（会记住）"><i><svg class="ic" aria-hidden="true"><use href="#i-theme"></use></svg></i> <span id="themelbl">主题</span></button>
   <button class="b sm" id="pwrbtn" onclick="togglePower()" title="省电模式：状态轮询从 4 秒降到 12 秒，打游戏时少占 CPU"><i><svg class="ic" aria-hidden="true"><use href="#i-eco"></use></svg></i> 省电</button>
   <button class="b sm" id="densebtn" onclick="toggleDense()" aria-pressed="true" title="简洁模式：隐藏页面说明、把长提示收成两行；点一下切到详细"><svg class="ic" aria-hidden="true"><use href="#i-list"></use></svg></button>
+  <button class="b sm" id="refreshbtn" onclick="refreshPage()" title="重新装载当前页的数据（Alt+R）"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg><span class="rf-txt">刷新</span></button>
   <button class="b sm" onclick="showHelp()" title="键盘快捷键一览（按 ? 也能打开）">?</button>
   <span id="hostpill" style="color:var(--dim);font-size:var(--fs-1);margin-left:var(--sp-2)">监听哪儿：读配置中…</span>
   <span id="hbpill" style="display:none;color:var(--dim);font-size:var(--fs-1);margin-left:var(--sp-2);cursor:help" onclick="beatNow()" title="后台轮询状态（服务端按这个决定要不要保持快速刷新）。点击=立刻补一次心跳。"><svg class="ic" aria-hidden="true"><use href="#i-bolt"></use></svg> 心跳 <b id="hbage" class="mono">-</b></span>
@@ -2038,6 +2045,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite" aria-label="操作反馈"></div>
+<button id="backtop" class="b sm" onclick="backTopNow()" title="回到页面顶部" aria-label="回到页面顶部"><svg class="ic" aria-hidden="true"><use href="#i-arrow-up"></use></svg><span class="rf-txt">顶部</span></button>
 <datalist id="nlist"></datalist>
 <datalist id="nlist1"></datalist>
 <script>
@@ -2452,8 +2460,11 @@ function show(k){
  showNow(k);
 }
 function showNow(k){
+ const changed=CURTAB!==k;
  CURTAB=k;tipHide();
  document.querySelectorAll('main section').forEach(s=>s.classList.remove('show'));$('s-'+k).classList.add('show');
+ // 换页时回到顶部：从长表格页切到另一页还停在半腰，会像「点错了/空白」；同页刷新不动滚动位置。
+ if(changed){try{const de=document.documentElement,sb=de.style.scrollBehavior;de.style.scrollBehavior='auto';window.scrollTo(0,0);de.style.scrollBehavior=sb;}catch(e){}}
  // 导航里混了分组标题，不能再用 children 下标对应 TABS
  NAVBTN.forEach(b=>{const on=b.dataset.k===k;b.classList.toggle('act',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
  const nb=$('navcur');if(nb)nb.textContent=(TABS.find(t=>t[0]===k)||[,k])[1];
@@ -4981,26 +4992,37 @@ function drillSay(r) {
       + '<p>' + esc(r.text) + '</p></div>'
     : '';
 }
-async function loadDrill() {
+async function loadDrill(keep) {
   try {
     const r = await api('/api/drill');
     DRILL_LAST_UI = (r && r.last) || null;
-    if (r && r.last && r.last.at) { $('drillout').innerHTML = '<p class="hint">最近一次演练（' + esc(dt(r.last.at)) + '）：'
+    if (!keep && r && r.last && r.last.at) { $('drillout').innerHTML = '<p class="hint">最近一次演练（' + esc(dt(r.last.at)) + '）：'
       + (r.last.ok ? '<span style="color:var(--ok)">' : '<span style="color:var(--err)">') + esc(r.last.text) + '</span></p>'; }
     if (typeof renderBack === 'function' && BACK_R) renderBack();
   } catch (e) {}
 }
-async function drillB() {
-  const f = $('vfSel').value;
-  if (!f) {
+async function drillB(pick) {
+  const direct = typeof pick === 'string' && pick;
+  let use = direct || $('vfSel').value;
+  if (!use) {
     try { const b = await api('/api/backups'); if (b.zips && b.zips.length) { $('vfSel').value = b.zips[0].file; } } catch (e) {}
+    use = $('vfSel').value;
   }
-  const use = $('vfSel').value;
+  if (direct) { const sel = $('vfSel'); if (sel) sel.value = direct; use = direct; }
   if (!use) return toast('backups\\ 里一份 tar.gz 都没有，先打包一次', 'err');
-  const btn = $('drillb'); btn.disabled = true; btn.textContent = '解包演练中，约 10-40 秒……';
+  const btn = $('drillb'), rowBtns = [...document.querySelectorAll('.drill-row-btn')];
+  if (btn) { btn.disabled = true; btn.textContent = '解包演练中，约 10-40 秒……'; }
+  rowBtns.forEach(x => { x.disabled = true; });
+  if (direct) {
+    const out = $('drillout');
+    if (out) {
+      out.innerHTML = '<p class="hint">正在对 ' + esc(use) + ' 做真解包演练…（约 10-40 秒）</p>';
+      try { if (out.scrollIntoView) out.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+    }
+  }
   try { const r = await post('/api/drill', { file: use }); drillSay(r); toast(r.ok ? '演练通过：这份备份能真解出来' : '演练失败，看下面的原因', r.ok ? 'ok' : 'err'); }
   catch (e) { $('drillout').innerHTML = '<p class="hint" style="color:var(--err)">演练没跑成：' + esc(e.message) + '</p>'; }
-  finally { btn.disabled = false; btn.textContent = '做一次恢复演练（真解包）'; loadDrill(); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '做一次恢复演练（真解包）'; } rowBtns.forEach(x => { x.disabled = false; }); loadDrill(true); }
 }
 
 // ---------- 磁盘与备份校验 ----------
@@ -5167,6 +5189,7 @@ function renderBackTable(){
    <td>${z.locked?'<span class="tag g" title="已锁定：自动清理不会删除它">已锁定</span>':'<span class="tag">未锁定</span>'}${_df.has(z.file)?' <span class="tag r" title="这份备份真解包演练失败，不能依赖它">演练失败</span>':_dv.has(z.file)?' <span class="tag g" title="这份备份已真解包演练通过">已演练</span>':''}</td>
    <td style="white-space:nowrap"><button class="b sm" onclick="setBackLock('${jslit(z.file)}',${z.locked?'false':'true'})">${z.locked?'解锁':'锁定'}</button>
     <button class="b sm" onclick="setBackNote('${jslit(z.file)}')">备注</button>
+    <button class="b sm drill-row-btn" onclick="drillB('${jslit(z.file)}')" title="真解包演练这份备份（约 10-40 秒，不碰活世界）">演练</button>
     <button class="b sm" onclick="dlBackup('${jslit(z.file)}')">${ico('download')}</button>${z.locked?'<button class="b sm" disabled title="先解锁才能删除">删</button>':`<button class="b sm dg" onclick="delBackup('${jslit(z.file)}')">删</button>`}</td></tr>`).join('');
  const snapRows=filtering?'':(r.snapshots||[]).map(s=>`<tr><td><span class="tag">FastBack</span></td><td>${esc(s)}</td><td>-</td><td class="mono">-</td><td class="mono">${snapTime(s)?esc(snapTime(s))+'<div class="hint" style="font-size:var(--fs-1)">'+esc(ago(snapTimeMs(s)))+'</div>':'-'}</td><td></td><td></td></tr>`).join('');
  if(!zipRows&&!snapRows){table.innerHTML='<p class="hint">'+(filtering?'没有符合筛选条件的 tar.gz 备份。':'还没有任何备份。')+'</p>';return;}
@@ -6837,9 +6860,30 @@ const PALACT=[
  ['打开控制台并聚焦输入框','console cmd 指令 终端',()=>{show('console');setTimeout(()=>$('cin').focus(),60);}],
  ['生成巡检报告（可复制）','report 报告 巡检 快照 健康 状态 health 汇总',()=>showReport()],
  ['切换浅色 / 深色主题','theme 主题 浅色 深色 夜间 白天 dark light 护眼',()=>toggleTheme()],
- ['查看升级日志 / 当前版本号','changelog 日志 版本 version 更新 变更',()=>openLog()]
+ ['查看升级日志 / 当前版本号','changelog 日志 版本 version 更新 变更',()=>openLog()],
+ ['刷新当前页数据','refresh reload 刷新 重载 重新加载',()=>refreshPage()],
+ ['清理超限备份（先预览再确认）','trim 清理 超限 备份 回收 保留',()=>{show('back');setTimeout(()=>trimBackups(),160);}],
+ ['对备份做恢复演练（真解包）','drill 演练 恢复 验证 备份',()=>{show('back');setTimeout(()=>drillB(),160);}],
+ ['切换简洁 / 详细模式','dense 简洁 详细 模式 密度 说明',()=>toggleDense()],
+ ['打开键盘快捷键帮助','help 快捷键 帮助 ?',()=>showHelp()]
 ];
 let PAL=[...TABS.map(([k,n])=>['跳到 · '+n,'页 page '+k+' go',()=>show(k)]),...PALACT.map(a=>[a[0],a[1],a[2]])];
+const PALREC_KEY='mcpanel_pal_recent_v1';
+function palRecent(){try{const a=JSON.parse(localStorage.getItem(PALREC_KEY)||'[]');return Array.isArray(a)?a.filter(x=>typeof x==='string').slice(0,6):[]}catch(e){return[]}}
+function palRemember(t){if(!t)return;try{const a=palRecent().filter(x=>x!==t);a.unshift(t);localStorage.setItem(PALREC_KEY,JSON.stringify(a.slice(0,6)));}catch(e){}}
+function palFilter(list,q){
+  const toks=String(q||'').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if(!toks.length)return list;
+  return list.filter(([t,k])=>{const hay=(t+' '+k).toLowerCase();return toks.every(tok=>hay.includes(tok));});
+}
+function palAll(){
+  const base=PAL.concat(PALP), rec=palRecent();
+  if(!rec.length)return base;
+  const used=new Set(), out=[];
+  rec.forEach(t=>{const hit=base.find(x=>x[0]===t);if(hit&&!used.has(t)){used.add(t);out.push([hit[0],'最近使用 '+hit[1],hit[2],true]);}});
+  base.forEach(x=>{if(!used.has(x[0]))out.push(x);});
+  return out;
+}
 let palEl=null,palSel=0,palHits=[];
 function palBuild(){
   if(palEl)return palEl;
@@ -6866,8 +6910,8 @@ function palClose(skipFocus){
   if(!skipFocus&&PAL_RETURN&&PAL_RETURN.isConnected&&PAL_RETURN.focus)setTimeout(()=>{try{PAL_RETURN.focus();}catch(e){}},0);
 }
 function palRender(){
-  const q=(palEl.querySelector('#palin').value||'').trim().toLowerCase();
-  palHits=PAL.concat(PALP).filter(([t,k])=>!q||(t+' '+k).toLowerCase().includes(q)).slice(0,40);
+  const q=palEl.querySelector('#palin').value||'';
+  palHits=palFilter(palAll(),q).slice(0,40);
   palSel=0;palPaint();
 }
 // 命令面板里直接搜人：输入名字 → 回车跳到档案页并把这个人查出来（"这个人是谁"是最高频动作）
@@ -6894,7 +6938,7 @@ async function palPlayers(){
 }
 function palPaint(){
   const list=palEl.querySelector('#pallist');
-  list.innerHTML=palHits.length?palHits.map(([t,k,fn],i)=>`<div class="palrow${i===palSel?' sel':''}" id="palopt-${i}" role="option" aria-selected="${i===palSel?'true':'false'}" data-i="${i}"><b>${esc(t)}</b><i>${esc(k.split(' ').filter(x=>!/^(页|page|go|save|backup|restart|give|inv|console|jump|take|action)$/.test(x)).slice(0,4).join(' '))}</i><span class="g">${i===palSel?'回车执行':'↑↓ 选择'}</span></div>`).join('')
+  list.innerHTML=palHits.length?palHits.map(([t,k,fn],i)=>{const rec=palHits[i][3];return `<div class="palrow${i===palSel?' sel':''}" id="palopt-${i}" role="option" aria-selected="${i===palSel?'true':'false'}" data-i="${i}"><b>${esc(t)}</b><i>${esc(k.split(' ').filter(x=>!/^(页|page|go|save|backup|restart|give|inv|console|jump|take|action)$/.test(x)).slice(0,4).join(' '))}</i><span class="g">${i===palSel?(rec?'最近 · 回车执行':'回车执行'):(rec?'最近使用':'↑↓ 选择')}</span></div>`;}).join('')
    :emptyBox('inbox','没有匹配的动作','换个词再试；↑↓ 挑，回车执行');
   [...list.children].forEach(el=>{if(el.dataset.i)el.onclick=()=>palRun(+el.dataset.i);});
   const inp=palEl.querySelector('#palin');
@@ -6904,9 +6948,18 @@ function palPaint(){
   }
   const sel=list.querySelector('.palrow.sel');if(sel&&sel.scrollIntoView)sel.scrollIntoView({block:'nearest'});
 }
-function palRun(i){const h=palHits[i];palClose(true);if(h)try{h[2]();}catch(e){toast(e.message,'err');}}
+function palRun(i){
+  const h=palHits[i];if(!h)return;
+  if(PAL.some(x=>x[0]===h[0]))palRemember(h[0]);
+  palClose(true);try{h[2]();}catch(e){toast(e.message,'err');}
+}
 addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&(e.key==='k'||e.key==='K')){e.preventDefault();palEl&&palEl.classList.contains('on')?palClose():palOpen();}
+  else if(e.altKey&&!e.ctrlKey&&!e.metaKey&&(e.key==='r'||e.key==='R')){
+    const tag=(e.target&&e.target.tagName||'').toLowerCase();
+    if(tag==='input'||tag==='textarea'||tag==='select')return;
+    e.preventDefault();refreshPage();
+  }
 });
 
 // ==================== 升级日志（CHANGELOG.md）====================
@@ -8642,6 +8695,24 @@ function applyDense(){
   decorateHints();
 }
 function toggleDense(){DENSE=!DENSE;GFOLD=DENSE;lsSet(DKEY,DENSE?'1':'0');lsSet('mcpanel_guidefold_v1',GFOLD?'1':'0');applyDense();toast(DENSE?'简洁模式：已收起页面说明与长提示':'详细模式：页面说明与引导清单已展开','ok');}
+/* --- 全页快捷刷新 / 回到顶部：每个页面的刷新按钮各写各的，这里补一个所有页都能用的入口 --- */
+function refreshPage(){
+  const k=CURTAB||'over';
+  const b=$('refreshbtn');
+  if(b){b.classList.remove('rfspin');void b.offsetWidth;b.classList.add('rfspin');setTimeout(()=>b.classList.remove('rfspin'),480);}
+  show(k);
+}
+function backTopNow(){
+  try{
+    const reduce=document.documentElement.classList.contains('noanim')||(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);
+    window.scrollTo({top:0,left:0,behavior:reduce?'auto':'smooth'});
+  }catch(e){try{window.scrollTo(0,0);}catch(_){}}
+}
+function paintBackTop(){
+  const b=$('backtop');if(!b)return;
+  b.classList.toggle('on',(window.scrollY||document.documentElement.scrollTop||0)>520);
+}
+addEventListener('scroll',paintBackTop,{passive:true});
 /* --- 省电模式：4 秒一轮的状态轮询拉到 12 秒 --- */
 let POWER=lsGet(PKEY,'0')==='1', __nextOk=0;
 const __refresh0=refresh;
@@ -9020,7 +9091,7 @@ drawChart=function(h){ if(h&&h.length)LASTHIST=h; const src=(h&&h.length)?h:LAST
 function setWin(w){CHWIN=w;lsSet(WKEY,String(w));paintWin();if(LASTHIST&&LASTHIST.length)drawChart(LASTHIST);toast('曲线窗口：'+w+' 分钟','ok');}
 function paintWin(){const a=$('cw5'),b=$('cw20');if(a)a.className='b sm'+(CHWIN===5?' go':'');if(b)b.className='b sm'+(CHWIN===20?' go':'');}
 /* --- 快捷键帮助 --- */
-const HELPS=[['Ctrl+K','命令面板：跳页 / 直接执行动作'],['Alt+← / Alt+→','上一页 / 下一页'],['/','跳到控制台并聚焦输入框'],
+const HELPS=[['Ctrl+K','命令面板：跳页 / 直接执行动作 / 搜玩家（支持空格多关键词，记住最近使用）'],['Alt+R','重新装载当前页的数据（顶部「刷新」同效）'],['Alt+← / Alt+→','上一页 / 下一页'],['/','跳到控制台并聚焦输入框'],
  ['?','打开这个帮助'],['Esc','关掉浮层 / 命令面板'],['↑ / ↓','控制台里翻历史指令'],['Enter','在"查"类输入框里直接执行（传送/封禁这类改东西的故意不绑）'],
  ['T','（本页无输入焦点时）切主题'],['表格右上「导出 CSV」','把当前页的表格存成 Excel 能开的文件'],['钉住（图钉）','钉住常用页，最多 6 个']];
 function showHelp(){
@@ -9058,7 +9129,7 @@ function initGlassFX(){
 }
 /* --- 装起来（登录通过之后才跑）--- */
 function bootApp(){
-applyTheme();applyDense();paintPwr();paintPins();paintWin();csvify();markKbd(document);try{macroRender()}catch(e){}try{renderCmdHist()}catch(e){}
+applyTheme();applyDense();paintPwr();paintPins();paintWin();paintBackTop();csvify();markKbd(document);try{macroRender()}catch(e){}try{renderCmdHist()}catch(e){}
 // 登录前顶层 show(hash) 已经跑过一轮，那时 LOCKED=true，状态带会留下"未登录"。
 // 登录成功后立刻补一次 refresh，不要让人对着 4 秒的"读取中"和一颗红"未登录"发愣。
 try{refresh(true);}catch(e){console.error('登录后首刷失败：',e);}
