@@ -2085,15 +2085,24 @@ function javaProc() {
   // 优先用 metrics.ps1 的缓存：那个脚本会按命令行认出"哪个 java 才是我们的服务端"，
   // 而 tasklist 只能拿"第一个 java.exe"。机器上同时跑着别的 java 时两边会挑到不同进程，
   // creds() 的 pid 比对就会错判（表现为面板所有指令静默失效）。顺带省掉一次 execSync。
-  if (M.java && M.pid && Date.now() - (M.at || 0) < 15000) return { pid: +M.pid, memMB: +(M.workingSetMB || 0) };
+  // 闲置时采样间隔是 30 秒，回来第一下若按旧的 15 秒窗口就退回 tasklist —— 实测会把事件循环连同
+  // 页面其他请求一起堵 0.5~2 秒。采样本身已带 java 结论，放宽到 90 秒直接照抄；有人看时仍按 15 秒。
+  const mAge = Date.now() - (M.at || 0);
+  if (M.at && mAge < (panelWatched() ? 15000 : 90000) && !M.err) {
+    return (M.java && M.pid) ? { pid: +M.pid, memMB: +(M.workingSetMB || 0) } : null;
+  }
   try {
+    if (JAVA_PROC_FB.at && Date.now() - JAVA_PROC_FB.at < 5000) return JAVA_PROC_FB.val;
     const out = cp.execSync('tasklist /FI "IMAGENAME eq java.exe" /FO CSV /NH', { encoding: 'latin1' });
     const line = out.split(/\r?\n/).find(l => /java\.exe/i.test(l));
-    if (!line) return null;
+    if (!line) return (JAVA_PROC_FB = { at: Date.now(), val: null }).val;
     const c = line.match(/"([^"]*)"/g).map(s => s.slice(1, -1));
-    return { pid: +c[1], memMB: Math.round(parseInt(c[4].replace(/[^\d]/g, ''), 10) / 1024) };
+    const val = { pid: +c[1], memMB: Math.round(parseInt(c[4].replace(/[^\d]/g, ''), 10) / 1024) };
+    JAVA_PROC_FB = { at: Date.now(), val };
+    return val;
   } catch (e) { return null; }
 }
+let JAVA_PROC_FB = { at: 0, val: null };
 // 磁盘余量按**服务端所在盘**算，不写死 D:/ —— 开源出去别人的存档不一定在 D 盘，Linux 上更是没有盘符
 let DISK_ROOT = SERVER_DIR || ROOT || process.cwd();
 // 网页上改完目录要让**当前进程立刻认新地方**，不能逼用户重启面板：
@@ -2110,6 +2119,7 @@ function reapplyPaths() {
   DISK_ROOT = SERVER_DIR || ROOT || process.cwd();
   for (const k of Object.keys(MEMO)) delete MEMO[k];
   SHA_CACHE.clear(); zipCache.clear(); jarCache = null;
+  sizeGen++; sizeRefreshing = null;          // 切服前在跑的异步世界大小统计结果作废
   clearModUpdateCache();                         // 更新缓存按服务端/版本区分，切服后不能复用上一台的扫描结果
   for (const k of Object.keys(warmAt)) delete warmAt[k];
   // 自动重建排的是"刚才那台服"的队：切完目录还照着旧队列跑，会拿新服务端的 mods 去建，
@@ -2244,7 +2254,9 @@ function looksServerDir(p) {
   } catch (e) { return false; }
 }
 function scanServerDirs(force) {
-  if (!force && Date.now() - SCAN_CACHE.at < 30000) return SCAN_CACHE;
+  // 附近目录扫描要遍历多个盘根和用户目录（慢时 2~3 秒）：只要扫过一次就把结果留在内存里，
+  // 只有点「扫描附近」带来的 ?scan=1（force）或切服重置才重扫，普通 GET /api/servers 永远秒回。
+  if (!force && SCAN_CACHE.at) return SCAN_CACHE;
   const t0 = Date.now(), out = [], seen = new Set();
   const add = (p, src) => {
     if (!p || out.length >= 40) return;
@@ -2370,7 +2382,7 @@ function pushHist(j) {
   while (HIST.length > 300) HIST.shift();
 }
 let lastJavaCpu = null, lastJavaAt = null;
-let sampling = false;
+let sampling = false, metricsTimer = 0;
 // 这里以前是 execSync：PowerShell 冷启动实测 2.7 秒，而它是每 4 秒跑一次 ——
 // 也就是说面板大部分时间都卡在这一下上，任何请求都要排队等它跑完才有响应。
 // 换成异步 + 在飞标记（跑完再排下一次），事件循环不再被占住。
@@ -2456,11 +2468,11 @@ function sampleMetricsPosix() {
   sampling = false;
   M = j; pushHist(j);
   try { alertTick(); } catch (e) {}
-  setTimeout(sampleMetrics, panelWatched() ? 4000 : 30000);
+  metricsTimer = setTimeout(sampleMetrics, panelWatched() ? 4000 : 30000);
 }
 function sampleMetrics() {
   if (sampling) return;
-  if (process.platform !== 'win32') { sampling = true; try { sampleMetricsPosix(); } catch (e) { sampling = false; setTimeout(sampleMetrics, 30000); } return; }
+  if (process.platform !== 'win32') { sampling = true; try { sampleMetricsPosix(); } catch (e) { sampling = false; metricsTimer = setTimeout(sampleMetrics, 30000); } return; }
   sampling = true;
   cp.execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', MET_PS1],
     { encoding: 'utf8', timeout: 9000, windowsHide: true, maxBuffer: 4e6 }, (err, so) => {
@@ -2490,7 +2502,7 @@ function sampleMetrics() {
       } catch (e) { M = { java: false, err: e.message, systemCpu: sysCpu, cores: CORES, at: Date.now() }; }
       // 没人看面板时放慢到 30 秒一次：PowerShell 冷启动要 2.7 秒，4 秒一次等于整夜拿一个核去起进程，
       // 而这台机器上游戏服和面板在抢同一份内存/CPU。
-      setTimeout(sampleMetrics, panelWatched() ? 4000 : 30000);
+      metricsTimer = setTimeout(sampleMetrics, panelWatched() ? 4000 : 30000);
     });
 }
 setInterval(sampleSysCpu, 4000);
@@ -4269,11 +4281,11 @@ function cachedCrashes() { return memo('crash', 180000, crashes); }
 function cachedZipBackups() { return memo('zip', 180000, zipBackups); }
 function cachedLag() { return memo('lag', 40000, lagCount); }
 // 磁盘分析的数字：只有一个来源，请求路径和后台预热都调它（以前两处各写一遍，加一项很容易只改一边）
-function sizeSnapshot() {
-  const w = path.join(SERVER_DIR, readProps()['level-name'] || 'world');
+const SIZE_TTL = 180000;
+let sizeRefreshing = null, sizeGen = 0;
+function sizeFields(both) {
   // BlockHistory 的记录库在 mods/ 下，默认配置永不清理，必须一起盯着
   const bh = path.join(SERVER_DIR, 'mods', 'blockhistory');
-  const both = dirSizeBoth(w);   // 一趟递归拿到两个数（原来走两遍）
   return {
     worldMB: Math.round((both.total - both.git) / 1048576),
     worldTotalMB: Math.round(both.total / 1048576),
@@ -4282,15 +4294,45 @@ function sizeSnapshot() {
     bhMB: Math.round(dirSize(bh, false) / 1048576)
   };
 }
+function sizeSnapshot() {
+  const w = path.join(SERVER_DIR, readProps()['level-name'] || 'world');
+  const both = dirSizeBoth(w);
+  return sizeFields(both);
+}
+// 500 MB 级的世界树同步遍历一次约 1.7 秒：放到预热/缓存过期路径上会把整个面板的轮询和按钮一起冻住。
+// 改为分片异步遍历（walkSizeAsync，每批 64 个 stat 后让出事件循环），结果与同步口径一致。
+function sizeRefreshKick() {
+  if (sizeRefreshing) return sizeRefreshing;
+  const c = MEMO.size;
+  if (c && c.val && Date.now() - c.at < SIZE_TTL) return Promise.resolve(c.val);
+  const gen = sizeGen;
+  const run = (async () => {
+    try {
+      const w = path.join(SERVER_DIR, readProps()['level-name'] || 'world');
+      const val = sizeFields(await walkSizeAsync(w));
+      if (gen === sizeGen) memoPut('size', val, SIZE_TTL);
+      return val;
+    } catch (e) { return null; }
+    finally { if (gen === sizeGen) sizeRefreshing = null; }
+  })();
+  sizeRefreshing = run;
+  return run;
+}
 function cachedWorldSizes() {
-  return memo('size', 180000, sizeSnapshot);
+  const c = MEMO.size;
+  if (c && Date.now() - c.at < SIZE_TTL) return c.val;
+  // 已有旧值就先回旧值、后台分片重算；只有进程刚起还没算过时才同步兜底一次。
+  if (c && c.val) { sizeRefreshKick(); return c.val; }
+  const val = sizeSnapshot();
+  memoPut('size', val, SIZE_TTL);
+  return val;
 }
 // ---- 后台预热：把贵的事实现在算好，请求路径上一律命中缓存 ----
 // 实测这三样都是同步阻塞的：git for-each-ref 90ms、世界目录两遍 dirSize 78ms、netstat 50ms。
 // 以前它们的缓存 TTL（20/60/8 秒）比页面 15 秒的状态轮询还短，等于每次刷新都现场重算一遍。
 // 现在改成后台按节奏刷新 + 请求只读缓存；没人看面板时刷新节奏自动放慢。
-function memoPut(key, val) { MEMO[key] = { at: Date.now(), val }; }
-let warmTimer = 0, warming = false;
+function memoPut(key, val, ttlMs) { MEMO[key] = { at: Date.now(), val, ttl: ttlMs || 60000 }; }
+let warmTimer = 0, warming = false, warmKickPending = false;
 // 每一项各占一个宏任务 + 各有各的节奏。原来六项挤在一个 tick 里连着跑（git 起子进程 + 世界目录递归 stat + netstat），
 // 事件循环整段被堵住 —— 实测 /api/status 中位数 4ms，但会被顶到 422ms；拆成一项一个宏任务后 p90 从 58ms 降到 8ms，
 // 剩下那次 400ms 是"世界目录两遍递归 stat"（size）—— 它一分钟也变不了多少，所以按各自的节奏跑，不必 12 秒全算一遍。
@@ -4300,7 +4342,7 @@ const WARM = [
   ['lag', 40000, () => { memoPut('lag', lagCount()); }],
   ['crash', 180000, () => { memoPut('crash', crashes()); }],
   ['zip', 180000, () => { memoPut('zip', zipBackups()); }],
-  ['size', 60000, () => { memoPut('size', sizeSnapshot()); }],
+  ['size', 60000, () => { sizeRefreshKick(); }],
   // 完整性扫描（对所有 mod jar 算 SHA1 指纹）是巡检报告里最重的一项，却一直没进预热清单 ——
   // 于是冷报告每次都现场把整包 mod 重算一遍指纹（自检那条 ~2.6s 慢端点就是它）。
   // 和 size/snap/crash/zip 同待遇：后台按 2 分钟节奏算好，报告与"模组一致性"页直接命中缓存。
@@ -4312,6 +4354,7 @@ const WARM = [
 const warmAt = {};
 function warmOnce() {
   if (warming) return;
+  if (warmTimer) { clearTimeout(warmTimer); warmTimer = 0; }
   warming = true;
   let i = 0;
   const step = () => {
@@ -4328,7 +4371,7 @@ function warmOnce() {
   };
   step();
 }
-setTimeout(warmOnce, 1500);
+warmTimer = setTimeout(warmOnce, 1500);
 
 // ---- 备份 ----
 // FastBack 把快照存成 refs/heads/gJfg/<时间戳>。只认"末段是时间戳"的 ref ——
@@ -5644,8 +5687,8 @@ function readStage(id) {
 function clearModCaches() {
   memoClear('mods'); memoClear('integrity'); memoClear('modhealth'); memoClear('modcheck'); memoClear('asset');
   clearModUpdateCache();
-  try { zipCache.clear(); } catch (e) {}
-  try { SHA_CACHE.clear(); } catch (e) {}
+  // zipCache / SHA_CACHE 都以「路径 + 大小 + mtime」为键，文件一变就自动失效；不要因为一次装/删模组
+  // 把其余几十个 jar 的解析结果和 SHA1 全清掉——否则下一次列表/体检/巡检报告要重读整包（实测冷算 2~3 秒）。
   try { jarCache = null; } catch (e) {}
   try { PACK_IDX = { at: 0, key: '', data: null }; } catch (e) {}
   try { CAPS = { at: 0, val: null }; } catch (e) {}
@@ -9713,7 +9756,21 @@ const server = http.createServer(async (req, res) => {
     audit('panel', '管理员密码已更换（所有登录会话已失效，需要重新登录）');
     return send(200, { ok: true, note: '已更换。其他浏览器需要重新登录。' }, 'application/json', { 'Set-Cookie': newSession(req) });
   }
+  const wasWatched = panelWatched();
   LASTVISIT = Date.now();          // 只有带对令牌的请求才算"有人在用面板"（后台轮询靠它保持，见 panelWatched）
+  // 闲置超过 3 分钟后后台预热会退到 5 分钟一圈，缓存大多已过期；用户一回来就立刻唤醒预热，
+  // 别让他打开页面时撞上冷的世界大小/完整性/快照计算（免得首个请求慢 1~3 秒）。
+  if (!wasWatched && !warming && !warmKickPending) {
+    warmKickPending = true;
+    if (warmTimer) { clearTimeout(warmTimer); warmTimer = 0; }
+    setTimeout(() => { warmKickPending = false; warmOnce(); }, 50);
+    // 闲置指标采样是 30 秒一次，回来后立刻异步补采一次（execFile 不阻塞事件循环），
+    // 页面很快拿到新鲜的进程/CPU 数据，javaProc 也不用再退回同步 tasklist。
+    if (!sampling) {
+      if (metricsTimer) { clearTimeout(metricsTimer); metricsTimer = 0; }
+      sampleMetrics();
+    }
+  }
   {
     const rl = rateLimited(IP, u.pathname, req.method);
     if (rl) return send(429, { error: '请求过于频繁：' + rl + '。面板在本机正常轮询不可能触发，请检查是否有脚本在死循环刷接口。' });
