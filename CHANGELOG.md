@@ -1,5 +1,13 @@
 # 更新日志
 
+### 服务器配置管理与自动 RCON（2027-01-02）
+- 新增「服务器配置」页：自动识别服务端类型、Minecraft 版本与运行状态；常用设置按「玩法与模式 / 世界与访问安全 / 性能与网络 / 资源包与消息」分组渲染为可视化表单（共 35 项，含难度、游戏模式、人数、视距、白名单、正版验证、资源包、压缩、刷屏阈值等），带中文说明、范围、单位、默认值、「未写入」标识、搜索、只看改动、跳转分组与撤销未保存改动。
+- 保存前列出旧值 → 新值确认，危险项（白名单、正版验证、极限模式）单独提示；写入 `server.properties` 前自动留快照可回滚；运行中修改难度/默认游戏模式会通过 RCON 立即生效，其余项明确提示需要重启。
+- 新增 `GET/POST /api/servercfg`：只接受受控字段白名单，校验布尔/选项/整数范围/单行文本；无 `confirm` 返回 dryRun 不改盘；响应永不回显 `rcon.password` 等密钥；白名单开启但名单为空时给出警告。
+- 新增 `POST /api/rcon/auto`：自动识别后一键配置/打开 RCON；专用服检查内置 RCON、选空闲端口（25575 起）、生成随机密码并写入 `enable-rcon`/`rcon.port`/`rcon.password`（运行中先提示停服，已配置未启动可自动拉起）；Velocity 代理端自动安装或补全 Velocircon / Velocity-rcon 的 YAML 配置，保留已有其它键、将 `host` 收敛到 `127.0.0.1`、默认弱密码替换为随机密码，响应不回显密码；BungeeCord 如实提示手动下载插件。
+- 扩展 `Rcon`、`rconConfigProblem()` 与 `listenAddrs()` 读取代理插件 YAML（Velocircon `plugins/velocircon/rcon.yml`、Velocity-rcon `plugins/velocity-rcon/config.yml`），代理端 RCON 连接与端口检测接入同一套凭据；修正 `/api/setup/rcon` 在已配置却被运行中 javaProc 误报 409 的顺序问题，以及 `force-gamemode` 被当成游戏模式下拉的类型误判。
+- 自检覆盖扩充至 711 项（新增 `/api/servercfg` 形状与加密钥不回显扫描、页面/后端接线与字段数量检查，以及临时实例真写 `server.properties` 与代理 `rcon.yml`、护栏/ dryRun / 密码不回显等断言）。
+
 ### README 双语化与多版本服务端适配（2027-01-02）
 - 重写中文 README 并新增 [README.en.md](README.en.md)：补充徽章、目录、功能矩阵、支持的服务端类型与 Minecraft 版本表、配置表、反向代理、部署自启、备份恢复、闭源检测内容申请与联系方式；README 与发布包同步加入英文版。
 - 明确闭源检测内容边界：部分高级安全体检规则、特征库与专项检测内容不开源且不在 MITNC-1.0 授权范围内，需通过 GitHub Issues 提交申请，联系 GitHub `@LJR18531`。

@@ -1050,6 +1050,33 @@ body.lowfx #wvbox{background-color:var(--surface)}
 @media (max-width:640px){#wv{padding:var(--sp-2)}#wvbox{width:100%}#wvhead{padding:var(--sp-2) var(--sp-3)}
   #wvbar{gap:var(--sp-1);padding:var(--sp-2) var(--sp-3)}#wvbar input[type=number]{width:70px}
   #wvnote{margin:0 var(--sp-3) var(--sp-3)}}
+/* 服务器配置页：识别摘要 + 分组表单 */
+.scfg-info{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--sp-3)}
+.scfg-it{background:var(--surface2);border:1px solid var(--line);border-radius:var(--r-btn-sm);padding:var(--sp-3) var(--sp-4);min-width:0}
+.scfg-it.wide{grid-column:1/-1}
+.scfg-it span{display:block;color:var(--dim);font-size:var(--fs-1);line-height:var(--lh-1)}
+.scfg-it b{display:block;font-size:var(--fs-2);line-height:var(--lh-2);font-weight:600;overflow-wrap:anywhere}
+.scfg-it b.mono{font-size:var(--fs-1);line-height:var(--lh-1)}
+.scfg-it em{display:block;font-style:normal;color:var(--dim);font-size:var(--fs-1);line-height:var(--lh-1);margin-top:var(--sp-1);overflow-wrap:anywhere}
+.scfg-group{border-top:1px solid var(--line);padding-top:var(--sp-4);margin-top:var(--sp-4)}
+.scfg-group:first-child{border-top:0;padding-top:0;margin-top:0}
+.scfg-ghead{display:flex;align-items:baseline;gap:var(--sp-2);flex-wrap:wrap;margin-bottom:var(--sp-3)}
+.scfg-ghead b{font-size:var(--fs-3);line-height:var(--lh-3)}
+.scfg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--sp-3)}
+.scfg-field{background:var(--surface2);border:1px solid var(--line);border-radius:var(--r-btn-sm);padding:var(--sp-3) var(--sp-4);min-width:0;
+  display:flex;flex-direction:column;gap:var(--sp-2);transition:border-color var(--t),background-color var(--t)}
+.scfg-field:focus-within{border-color:var(--acc-line)}
+.scfg-field.chg{border-color:var(--acc-line);background:var(--acc-soft)}
+.scfg-lab{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;font-size:var(--fs-2);line-height:var(--lh-2);font-weight:600;color:var(--txt)}
+.scfg-lab .tag{font-weight:400}
+.scfg-ctl{display:flex;align-items:center;gap:var(--sp-2)}
+.scfg-ctl select,.scfg-ctl input{width:100%;min-width:0}
+.scfg-unit{flex:none;color:var(--dim);font-size:var(--fs-1);line-height:var(--lh-1);white-space:nowrap}
+.scfg-desc{color:var(--dim);font-size:var(--fs-1);line-height:var(--lh-1);flex:1;overflow-wrap:anywhere}
+.scfg-key{display:block;margin-top:var(--sp-1);font-family:var(--mono);font-size:var(--fs-1);line-height:var(--lh-1);color:var(--faint);white-space:normal;overflow-wrap:anywhere}
+.scfg-wide{grid-column:1/-1}
+.scfg-actions{display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:center}
+@media (max-width:640px){.scfg-grid{grid-template-columns:1fr}.scfg-info{grid-template-columns:1fr}}
 </style>
 <script>
 /* 主题必须在首屏绘制之前就落到 <html> 上，否则刷新时会闪一下另一套配色（浅色→深色→浅色）。
@@ -1695,6 +1722,41 @@ body.lowfx #wvbox{background-color:var(--surface)}
  <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-shield"></use></svg> 崩溃守护记录（watchdog.log）</h2>
   <div class="row"><button class="b" onclick="loadWd()">刷新</button></div>
   <pre id="wdlog" style="max-height:220px">还没有记录 —— 说明服务器没出现过「崩溃后被自动拉起」。</pre></div></section>
+<!-- ============ 服务器配置（自动识别 + RCON + 可视化表单） ============ -->
+<section id="s-scfg">
+   <div class="ptitle"><h2>服务器配置</h2><p>自动识别服务端并开启 RCON，用可视化表单设置难度、模式、白名单、性能和资源包，不用手改文件</p></div>
+ <div class="card" id="scfg-identcard"><h2><svg class="ic" aria-hidden="true"><use href="#i-server"></use></svg> 自动识别与 RCON 通道
+   <span class="hact"><button class="b sm" onclick="loadServerCfg()">重新识别</button></span></h2>
+  <div id="scfg-ident" class="scfg-info"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div>
+  <div class="row" style="margin-top:var(--sp-3);gap:var(--sp-2)">
+   <button class="b go" id="scfg-rconbtn" onclick="autoRcon()">一键自动配置 RCON</button>
+   <button class="b" id="scfg-dirbtn" onclick="show('cfg')" style="display:none">去设置服务端目录</button>
+   <button class="b" onclick="show('proc')">启动 / 停止服务器</button>
+   <button class="b" onclick="openRconSupport()">RCON 方案与插件清单</button>
+   <span class="hint" id="scfg-rconmeta" style="margin:0"></span></div>
+  <div id="scfg-rconbox" style="margin-top:var(--sp-2)"></div>
+  <p class="hint">识别依据：目录里的启动脚本、服务端 jar、日志版本、代理配置和 <code>server.properties</code>。面板按识别结果选择内置 RCON 或代理插件方案；密码只在服务端生成/写入，<b>不会回显</b>。</p></div>
+ <div class="card" id="scfg-formcard"><h2><svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg> 常用设置
+   <span class="hact"><span class="hint" id="scfg-stat" style="margin:0"></span></span></h2>
+  <div class="row" style="gap:var(--sp-2)">
+   <input id="scfg-q" placeholder="搜索设置名 / 键名 / 说明…" style="width:260px" oninput="renderServerCfg()">
+   <label class="hint" style="margin:0"><input type="checkbox" id="scfg-onlychg" style="vertical-align:-2px" onchange="renderServerCfg()"> 只看我改过的</label>
+   <select id="scfg-jump" onchange="scfgJump(this.value)" style="width:auto;min-width:140px" aria-label="跳到分组"><option value="">跳到分组…</option></select>
+   <button class="b go" onclick="saveServerCfg(this)">保存并应用</button>
+   <button class="b" onclick="resetServerCfgEdits()">撤销未保存改动</button>
+  </div>
+  <p class="hint">改动先留在页面上，点「保存并应用」会列出旧值 → 新值再确认；写入前自动留快照，可在「设置」页回滚。
+   标 <span class="tag y">立即生效</span> 的难度/模式在服务器运行时通过 RCON 同步切换，其余项通常重启后生效。</p>
+  <div id="scfg-warns"></div>
+  <div id="scfg-groups" style="margin-top:var(--sp-3)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div></div>
+ <div class="card"><h2><svg class="ic" aria-hidden="true"><use href="#i-file"></use></svg> 更多配置</h2>
+  <div class="row" style="gap:var(--sp-2)">
+   <button class="b" onclick="show('cfg')">server.properties 全部键值表</button>
+   <button class="b" onclick="scfgOpenHistory()">改动历史与回滚</button>
+   <button class="b" onclick="show('sec')">安全体检与一键加固</button>
+   <button class="b" onclick="show('file')">编辑模组配置文件</button>
+  </div>
+  <p class="hint">本页只管理常用且相对安全的游戏设置；端口、目录、RCON 密码、JVM 参数、模组配置等高级项仍在「设置」「进程/穿透」「配置文件」「安全」页，避免误改把服务器弄失联。</p></div></section>
 <!-- ============ 设置（全部选项） ============ -->
 <section id="s-cfg">
    <div class="ptitle"><h2>设置</h2><p>面板看哪个目录、监听哪儿、开多大内存 —— 改完立刻生效，不用重启面板</p></div>
@@ -1707,6 +1769,7 @@ body.lowfx #wvbox{background-color:var(--surface)}
   <div class="card" id="rconcard"><h2><svg class="ic" aria-hidden="true"><use href="#i-bolt"></use></svg> RCON 通道（内置还是插件）</h2>
    <div class="row"><button class="b" onclick="loadRconSupport()">重新检查</button>
     <button class="b" id="rconopenbtn" onclick="setupRcon()">一键开启内置 RCON</button>
+    <button class="b go" onclick="show('scfg')">打开「服务器配置」页</button>
     <span class="hint" id="rconmeta" style="margin:0"></span></div>
    <div id="rconbox" style="margin-top:var(--sp-2)"><div class="skel w80"></div><div class="skel w55"></div><div class="skel w30"></div></div>
    <p class="hint">专用服（原版 / Forge / NeoForge / Fabric / Paper / Spigot / Purpur …）的 RCON 是<b>内置</b>的，写 <code>server.properties</code> 就能开；
@@ -2269,7 +2332,7 @@ document.addEventListener('keydown',e=>{
 // 键盘标记的触发点挂在 bootApp 里那个"main 子树一变就重扫"的观察器上（和 csvify 同一路），
 // 不再单独挂一个 document.body 级观察器 —— 空闲时页面每秒就有十几次 mutation，白扫一遍全表。
 const TABICON={over:'grid',console:'terminal',log:'list',feed:'chat',board:'repeat',on:'user',inv:'bag',give:'gift',tp:'portal',
-  pw:'key',who:'idcard',vis:'clock',ban:'ban',back:'db',jobs:'repeat',gen:'globe',mod:'layers',cfg:'sliders',
+  pw:'key',who:'idcard',vis:'clock',ban:'ban',back:'db',jobs:'repeat',gen:'globe',mod:'layers',scfg:'wrench',cfg:'sliders',
   file:'file',sec:'shield',notify:'bell',proc:'server'};
 /* NewAPI 概览那种"右侧一块能直接抄走的示例 + 三条状态"：这里给的是进服登录指令和面板 API 的 curl，
    状态三行只说面板自己知道的事（RCON、监听、白名单/正版），数据没到就写"读取中…"，不许先画一个假的。 */
@@ -2318,12 +2381,12 @@ const TABS=[['over','总览'],['console','控制台'],['log','实时日志'],['f
  ['on','在线玩家'],['inv','背包/档案'],['give','物品发放'],['tp','传送与假人'],['pw','登录密码'],
  ['who','身份与名字'],['vis','访问记录'],['ban','封禁与名单'],
  ['back','备份'],['jobs','定时任务'],['gen','预生成与世界'],
- ['mod','模组'],['cfg','设置'],['file','配置文件'],['sec','安全'],['notify','通知推送'],['proc','进程/穿透']];
+ ['mod','模组'],['scfg','服务器配置'],['cfg','设置'],['file','配置文件'],['sec','安全'],['notify','通知推送'],['proc','进程/穿透']];
 const TABGROUP={over:'实时',console:'实时',log:'实时',feed:'实时',board:'实时',
   on:'玩家',inv:'玩家',give:'玩家',tp:'玩家',pw:'玩家',
   back:'世界',jobs:'世界',gen:'世界',
   who:'名单与记录',vis:'名单与记录',ban:'名单与记录',
-  notify:'系统',mod:'系统',cfg:'系统',file:'系统',sec:'系统',proc:'系统'};
+  notify:'系统',mod:'系统',scfg:'系统',cfg:'系统',file:'系统',sec:'系统',proc:'系统'};
 const nav=$('nav');
 let lastG='';
 TABS.forEach(([k,n],i)=>{
@@ -2449,7 +2512,7 @@ async function refreshAlertsLive() {
   } catch (e) {}
 }
 every(15000, refreshAlertsLive);
-const LOADERS={over:()=>{loadRecent();loadTimeline();loadRetention();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadRetention();loadBack();loadDisk();restoreDoc();loadDrill();},jobs:()=>{loadJobsUI();loadRetention();},gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
+const LOADERS={over:()=>{loadRecent();loadTimeline();loadRetention();},log:liveStart,feed:loadFeed,board:()=>loadBoard(),inv:initInv,give:initGive,on:()=>{loadOnline();if(!PNOTES_LOADED)loadNotes(true).then(()=>{if(CURTAB==='on'){ONLINE_SIG='';loadOnline();}});},vis:loadVis,who:()=>{loadIdentity();loadNotes();},ban:loadBans,pw:loadPwCap,back:()=>{loadRetention();loadBack();loadDisk();restoreDoc();loadDrill();},jobs:()=>{loadJobsUI();loadRetention();},gen:loadGen,tp:loadBots,sec:()=>{loadSec();loadOps();loadPqStatus();},scfg:()=>{loadServerCfg();},cfg:()=>{loadPaths();loadLaunchCfg();loadServers();loadRconSupport();loadCfg();loadHist();},file:loadFiles,proc:()=>{loadDeploy();loadJava();loadRealIp();},notify:()=>{loadNotifyUI();loadAlertsUI();}};
  // 模组页先出安装卡和已装列表；指纹要逐个读 60 个 jar，健康扫描要重扫日志，都推迟到首屏画完之后。
  // 这是 3.40 的性能优化：打开模组页先看得到东西，再让重活在后排跑。
 LOADERS.mod=()=>{loadMods();loadMarketStatus();loadParity();loadDp();loadAssets();
@@ -5711,6 +5774,240 @@ async function saveCfg(){
   const ig=(r&&r.ignored)||[];
   toast('已保存 '+n+' 项：'+keys.join(', ')+(ig.length?'；密钥键没写入（用安全页轮换）：'+ig.join(', '):''),ig.length?'warn':'ok');
   CFGEDIT={};Object.assign(cfgOrig,patch);loadCfg();}catch(e){toast(e.message,'err');}}
+
+// ---------- 服务器配置（自动识别 + RCON + 可视化表单） ----------
+let SCFG=null, SCFG_META={}, SCFG_ORIG={}, SCFG_EDIT={}, SCFG_TOTAL=0;
+function scfgPill(cls,txt){return '<span class="pill '+(cls||'')+'">'+esc(txt)+'</span>';}
+function scfgRconStateText(r){
+ const s=(r&&r.server)||{}, rc=(r&&r.rcon)||{};
+ if(!s.found) return '未找到服务端目录';
+ if(rc.mode==='built-in') return rc.configured?(rc.portOpen?'已配置 · 端口在监听':(s.javaRunning?'已配置 · 端口未开':'已配置 · 未启动')):'未配置';
+ if(rc.mode==='plugin'){
+  const ps=rc.proxyState||{};
+  if(ps.configured) return '已配置 · '+(ps.plugin||'代理插件');
+  if(ps.files&&ps.files.length) return ps.plugin?'已装插件 · 待配置':'已装未知插件';
+  return '未安装代理插件';
+ }
+ return rc.mode==='unknown'?'未识别':'无可用方案';
+}
+function renderScfgIdentity(r){
+ const s=r.server||{}, rc=r.rcon||{}, ib=$('scfg-ident'), btn=$('scfg-rconbtn'), dirbtn=$('scfg-dirbtn');
+ if(ib){
+  const items=[];
+  items.push('<div class="scfg-it"><span>服务端类型</span><b>'+esc(s.kindLabel||'未识别')+'</b><em>'+esc((s.proxy?'代理端':'专用服')+(s.loaderName?' · '+s.loaderName:''))+'</em></div>');
+  items.push('<div class="scfg-it"><span>Minecraft 版本</span><b>'+esc(s.mc||'未识别')+'</b><em>'+esc(s.mcSource?('来源：'+s.mcSource):'可从日志 / 服务端 jar 自动识别')+'</em></div>');
+  const run=s.javaRunning||s.gameOpen;
+  items.push('<div class="scfg-it"><span>运行状态</span><b>'+esc(run?'运行中':'未运行')+'</b><em>'+esc('游戏端口 '+(s.gamePort||25565)+(s.javaRunning?' · 进程在跑':(s.gameOpen?' · 端口在监听':'')))+'</em></div>');
+  items.push('<div class="scfg-it"><span>RCON 通道</span><b>'+esc(scfgRconStateText(r))+'</b><em>'+esc(rc.mode==='built-in'?'内置 RCON（server.properties）':rc.mode==='plugin'?'代理插件 RCON':'未识别 RCON 方案')+'</em></div>');
+  if(s.dir) items.push('<div class="scfg-it wide"><span>服务端目录</span><b class="mono">'+esc(s.dir)+'</b><em>'+esc('主世界：'+(s.worldName||'world'))+'</em></div>');
+  ib.innerHTML=items.join('');
+ }
+ if(dirbtn) dirbtn.style.display=s.found?'none':'';
+ if(btn){
+  let label='一键自动配置 RCON', dis=!s.found;
+  if(!s.found) label='先在设置页指定服务端目录';
+  else if(rc.mode==='built-in'){
+   if(rc.configured) label=rc.portOpen?'检查内置 RCON 连接':(s.javaRunning?'检查内置 RCON 状态':'一键开启并启动服务器');
+   else label=s.javaRunning?'查看如何自动开启 RCON':'一键自动配置并启动';
+  }else if(rc.mode==='plugin'){
+   const ps=rc.proxyState||{};
+   if(ps.configured) label=rc.portOpen?'检查代理 RCON 连接':(s.javaRunning?'检查代理 RCON 状态':'一键开启并启动代理');
+   else if(ps.files&&ps.files.length) label=ps.plugin?'一键补全代理 RCON 配置':'查看手动安装步骤';
+   else label=(rc.guide&&(rc.guide.plugins||[]).some(x=>x.auto))?'安装插件并开启代理 RCON':'查看手动安装步骤';
+  }else label='查看 RCON 方案';
+  btn.textContent=label;btn.disabled=dis;
+ }
+ const meta=$('scfg-rconmeta');
+ if(meta) meta.textContent=s.found?(rc.mode==='built-in'?(rc.portOpen?'端口在监听':'端口未监听'):rc.mode==='plugin'?(rc.installed&&rc.installed.length?'已装 '+rc.installed.length+' 个插件':'未装插件'):'没有可用方案'):'请先指定服务端目录';
+ renderScfgRconBox(r);
+}
+function renderScfgRconBox(r){
+ const box=$('scfg-rconbox'); if(!box) return;
+ const s=r.server||{}, rc=r.rcon||{}, ps=rc.proxyState||{};
+ let h='<div class="row" style="gap:var(--sp-2);flex-wrap:wrap">';
+ h+=scfgPill(rc.mode==='built-in'?'ok':rc.mode==='plugin'?'':'bad', rc.mode==='built-in'?'内置 RCON':rc.mode==='plugin'?'代理插件 RCON':'RCON 方案未识别');
+ if(rc.mode==='built-in'){
+  h+=scfgPill(rc.props&&rc.props.enabled?'ok':'warn', rc.props&&rc.props.enabled?'enable-rcon 已开启':'enable-rcon 未开启');
+  h+=scfgPill('', '端口 '+(rc.props?rc.props.port:25575));
+  h+=scfgPill(rc.props&&rc.props.passwordSet?'ok':'warn', rc.props&&rc.props.passwordSet?'密码已设置':'密码为空');
+  h+=scfgPill(rc.portOpen===true?'ok':rc.portOpen===false?'bad':'', rc.portOpen===true?'端口在监听':rc.portOpen===false?'端口未监听':'端口状态未知');
+ }else if(rc.mode==='plugin'){
+  if(ps.plugin) h+=scfgPill('ok','插件 '+ps.plugin);
+  else if(ps.files&&ps.files.length) h+=scfgPill('warn','已装 '+ps.files.length+' 个未支持插件');
+  else h+=scfgPill('warn','尚未安装插件');
+  if(ps.plugin){
+   h+=scfgPill(ps.enabled?'ok':'warn', ps.enabled?'插件已启用':'插件未启用');
+   h+=scfgPill(ps.port?'':'bad', '端口 '+(ps.port||'不合法'));
+   h+=scfgPill(ps.passwordSet?'ok':'warn', ps.passwordSet?'密码已设置':'密码为空');
+   h+=scfgPill(rc.portOpen===true?'ok':rc.portOpen===false?'bad':'', rc.portOpen===true?'端口在监听':rc.portOpen===false?'端口未监听':'端口状态未知');
+  }
+ }
+ if(rc.stats&&(rc.stats.ok||rc.stats.fail)) h+=scfgPill('', 'RCON 成功 '+rc.stats.ok+' / 失败 '+rc.stats.fail);
+ h+='</div>';
+ if(!s.found) h+='<p class="hint">还没找到服务端目录：先到「设置」页指定包含 <code>server.properties</code> 或 <code>level.dat</code> 的那一层目录。</p>';
+ else{
+  h+='<p class="hint" style="margin-top:var(--sp-2)">'+esc(rc.note||'按识别结果自动选择内置 RCON 或代理插件方案。')+'</p>';
+  if(rc.mode==='plugin'&&rc.guide&&Array.isArray(rc.guide.plugins)&&rc.guide.plugins.length){
+   h+='<p class="hint" style="margin-top:var(--sp-1)">代理 RCON 插件：'+rc.guide.plugins.map(x=>'<a href="'+esc(x.url||'#')+'" target="_blank" rel="noopener" style="color:var(--acc)">'+esc(x.name||x.id)+'</a>'+(x.auto?'（可自动安装）':'（手动下载）')).join(' · ')+'</p>';
+  }
+ }
+ box.innerHTML=h;
+}
+function scfgVal(it){return (it.key in SCFG_EDIT)?SCFG_EDIT[it.key]:String(it.value);}
+function scfgChanged(k){return (k in SCFG_EDIT)&&String(SCFG_EDIT[k])!==String(SCFG_ORIG[k]);}
+function scfgStatPaint(){
+ let n=0;Object.keys(SCFG_EDIT).forEach(k=>{if(scfgChanged(k))n++;});
+ const e=$('scfg-stat');if(e)e.textContent=SCFG_TOTAL?('共 '+SCFG_TOTAL+' 项'+(n?' · ★ '+n+' 项改动还没保存':'')):'';
+}
+function scfgControl(it,v){
+ const id='scfg_'+it.key, k=esc(it.key);
+ if(it.type==='bool'){
+  return '<select id="'+id+'" data-sk="'+k+'" aria-label="'+esc(it.label)+'">'
+   +'<option value="true"'+(v==='true'?' selected':'')+'>开启</option>'
+   +'<option value="false"'+(v==='false'?' selected':'')+'>关闭</option></select>';
+ }
+ if(it.type==='select'){
+  return '<select id="'+id+'" data-sk="'+k+'" aria-label="'+esc(it.label)+'">'
+   +(it.options||[]).map(o=>'<option value="'+esc(o[0])+'"'+(v===o[0]?' selected':'')+'>'+esc(o[1])+'</option>').join('')+'</select>';
+ }
+ if(it.type==='int'){
+  return '<input id="'+id+'" data-sk="'+k+'" type="number" inputmode="numeric" step="1" min="'+esc(it.min)+'" max="'+esc(it.max)+'" value="'+esc(v)+'" aria-label="'+esc(it.label)+'">';
+ }
+ return '<input id="'+id+'" data-sk="'+k+'" type="text" maxlength="'+esc(it.max||200)+'" value="'+esc(v)+'" placeholder="'+esc(it.placeholder||'')+'" autocomplete="off" aria-label="'+esc(it.label)+'">';
+}
+function renderServerCfg(){
+ if(!SCFG){return;}
+ const groups=$('scfg-groups'); if(!groups) return;
+ const q=(($('scfg-q')||{}).value||'').trim().toLowerCase();
+ const onlyChg=!!(($('scfg-onlychg')||{}).checked);
+ scfgStatPaint();
+ let totalShown=0;
+ let html='';
+ for(const g of (SCFG.groups||[])){
+  const items=(g.items||[]).filter(it=>{
+   if(onlyChg&&!scfgChanged(it.key)) return false;
+   if(!q) return true;
+   return (it.key+' '+(it.label||'')+' '+(it.hint||'')+' '+scfgVal(it)).toLowerCase().includes(q);
+  });
+  if(!items.length) continue;
+  totalShown+=items.length;
+  html+='<div class="scfg-group" id="scfg-g-'+esc(g.id)+'"><div class="scfg-ghead"><b>'+esc(g.title)+'</b><span class="hint" style="margin:0">'+esc(g.hint||'')+'</span></div><div class="scfg-grid">';
+  for(const it of items){
+   const v=scfgVal(it), chg=scfgChanged(it.key);
+   const live=it.live?'<span class="tag y" title="服务器运行时通过 RCON 立即生效">立即生效</span>':'';
+   const danger=it.danger?'<span class="tag" style="color:var(--err);border-color:var(--err-line)" title="改动前请确认影响，建议先备份">谨慎</span>':'';
+   const missing=it.present===false?'<span class="tag" title="文件里还没有这个键，保存后会新增">未写入</span>':'';
+   const unit=(it.type==='int'&&it.unit)?'<span class="scfg-unit">'+esc(it.unit)+'</span>':'';
+   const range=(it.type==='int')?('范围 '+it.min+'–'+it.max+(it.unit?' '+it.unit:'')):'';
+   const meta=(it.default!==undefined?('默认 '+String(it.default)):'')+(range?' · '+range:'')+' · '+it.key;
+   html+='<div class="scfg-field'+(chg?' chg':'')+'" data-fkey="'+esc(it.key)+'">'
+    +'<label class="scfg-lab" for="scfg_'+esc(it.key)+'"><span>'+esc(it.label)+'</span>'+live+danger+missing+'</label>'
+    +'<div class="scfg-ctl">'+scfgControl(it,v)+unit+'</div>'
+    +'<div class="scfg-desc">'+esc(it.hint||'')+' <span class="scfg-key">'+esc(meta)+'</span></div>'
+    +'</div>';
+  }
+  html+='</div></div>';
+ }
+ if(!html) html='<p class="hint">'+(onlyChg?'你还没有改过任何一项 —— 先改某个字段，再勾上「只看我改过的」。':'没有匹配的设置'+(q?'（搜的是「'+esc(q)+'」）':'')+'。')+'</p>';
+ groups.innerHTML=html;
+}
+function scfgJump(id){
+ if(!id) return;
+ const el=document.getElementById('scfg-g-'+id);
+ if(el){try{el.scrollIntoView({behavior:'smooth',block:'start'});}catch(e){el.scrollIntoView();}}
+ else toast('当前搜索/筛选条件下没有这个分组，先清空搜索再跳转','info');
+ const js=$('scfg-jump');if(js)js.value='';
+}
+function resetServerCfgEdits(){
+ const n=Object.keys(SCFG_EDIT).filter(scfgChanged).length;
+ if(!n) return toast('没有未保存的改动');
+ SCFG_EDIT={};renderServerCfg();toast('已撤销 '+n+' 项未保存改动','info');
+}
+function scfgOpenHistory(){show('cfg');setTimeout(()=>{const e=$('histtbl');if(e)e.scrollIntoView({behavior:'smooth',block:'center'});},180);}
+async function loadServerCfg(){
+ const groups=$('scfg-groups');
+ try{
+  const r=await api('/api/servercfg');
+  SCFG=r; SCFG_META={}; SCFG_ORIG={}; SCFG_TOTAL=0;
+  const keep={};
+  (r.groups||[]).forEach(g=>(g.items||[]).forEach(it=>{SCFG_META[it.key]=it;SCFG_ORIG[it.key]=String(it.value);SCFG_TOTAL++;}));
+  Object.keys(SCFG_EDIT).forEach(k=>{if((k in SCFG_ORIG)&&String(SCFG_EDIT[k])!==SCFG_ORIG[k])keep[k]=SCFG_EDIT[k];});
+  SCFG_EDIT=keep;
+  renderScfgIdentity(r);
+  const js=$('scfg-jump');if(js)js.innerHTML='<option value="">跳到分组…</option>'+(r.groups||[]).map(g=>'<option value="'+esc(g.id)+'">'+esc(g.title)+'</option>').join('');
+  const wb=$('scfg-warns');
+  if(wb)wb.innerHTML=(r.warnings||[]).map(w=>'<p class="hint" style="color:var(--warn);margin:var(--sp-2) 0 0">'+ico('warn')+' '+esc(w)+'</p>').join('');
+  renderServerCfg();
+ }catch(e){
+  if(groups)groups.innerHTML='<p class="hint" style="color:var(--err)">读不到服务器配置：'+esc(e.message)+'</p>';
+  const ib=$('scfg-ident');if(ib)ib.innerHTML='<p class="hint" style="color:var(--err)">'+esc(e.message)+'</p>';
+ }
+}
+['input','change'].forEach(ev=>{
+ const groups=$('scfg-groups');if(!groups)return;
+ groups.addEventListener(ev,e=>{
+  const el=e.target&&e.target.closest?e.target.closest('[data-sk]'):null;if(!el)return;
+  const k=el.dataset.sk, v=String(el.value);
+  if(v===String(SCFG_ORIG[k]))delete SCFG_EDIT[k];else SCFG_EDIT[k]=v;
+  const f=el.closest('.scfg-field');if(f)f.classList.toggle('chg',scfgChanged(k));
+  scfgStatPaint();
+ });
+});
+async function saveServerCfg(btn){
+ if(!SCFG)return;
+ const patch={}, changes=[];
+ Object.keys(SCFG_EDIT).forEach(k=>{
+  const v=String(SCFG_EDIT[k]);
+  if(v===String(SCFG_ORIG[k]))return;
+  patch[k]=v;
+  const m=SCFG_META[k]||{};
+  changes.push({key:k,label:m.label||k,from:SCFG_ORIG[k],to:v,live:!!m.live,danger:!!m.danger});
+ });
+ if(!changes.length)return toast('没有改动');
+ const cut=v=>{const s=String(v===''?'（空）':v).replace(/\s+/g,' ');return s.length>80?s.slice(0,80)+'…':s;};
+ const running=!!(SCFG.server&&SCFG.server.running);
+ const msg='要写入 server.properties 的改动（'+changes.length+' 项）：\n\n'
+  +changes.map(c=>' · '+c.label+'（'+c.key+'）\n     旧：'+cut(c.from)+'\n     新：'+cut(c.to)).join('\n')
+  +'\n\n'+(running?'服务器正在运行：难度/默认模式会通过 RCON 尝试立即生效，其余项保存后需重启。':'服务器当前没在运行：改动会在下次启动时生效。')
+  +(changes.some(c=>c.danger)?'\n\n★ 含谨慎项：请确认白名单 / 正版验证 / 极限模式等改动的影响，必要时先备份。':'')
+  +'\n\n确定保存吗？';
+ if(!confirm(msg))return;
+ if(btn)busyBtn(btn,'保存中…',true);
+ try{
+  const r=await post('/api/servercfg',{patch,confirm:true});
+  if(!r.ok){toast(String(r.note||r.error||'保存失败'),'err');return;}
+  toast(r.note||('已保存 '+(r.changed||0)+' 项'),(r.warnings&&r.warnings.length)?'warn':'ok');
+  if(r.warnings&&r.warnings.length)setTimeout(()=>toast(r.warnings.join(' '),'warn'),300);
+  SCFG_EDIT={};
+  await loadServerCfg();
+  try{refresh(true);}catch(e){}
+ }catch(e){toast('保存失败：'+e.message,'err');}
+ finally{if(btn)busyBtn(btn,null,false);}
+}
+async function autoRcon(){
+ if(!SCFG)return toast('服务器配置还没加载好，稍等一下再点','err');
+ const s=SCFG.server||{}, rc=SCFG.rcon||{};
+ if(!s.found)return toast('还没找到服务端目录，先到「设置」页指定','err');
+ const isProxy=!!s.proxy;
+ const msg='自动识别：'+s.kindLabel+'（'+(s.mc||'版本未知')+'）\n\n'
+  +(isProxy
+    ?'将自动检查并开启代理 RCON：\n· 未装插件时从 Modrinth 安装兼容插件（Velocircon）并写入配置，已装则补全配置\n· 生成随机密码（不回显）；代理正在运行时会提示需要重启代理\n'
+    :'将自动检查并开启专用服内置 RCON：\n· 写入 server.properties 的 enable-rcon / rcon.port / 随机密码（不回显）\n· 配置已就绪但服务器没在运行时，会顺便启动游戏服\n')
+  +'\n写入前会自动留快照；密码不会显示。继续吗？';
+ if(!confirm(msg))return;
+ const btn=$('scfg-rconbtn');if(btn)busyBtn(btn,'处理中…',true);
+ try{
+  const r=await post('/api/rcon/auto',{confirm:true,start:true});
+  if(r.ok){
+   toast(r.note||'RCON 已就绪',r.needsRestart?'warn':'ok');
+  }else{
+   toast(String(r.note||r.error||'没能自动配置 RCON').slice(0,260),r.needsStop?'warn':'err');
+  }
+  await loadServerCfg();
+  try{refresh(true);}catch(e){}
+ }catch(e){toast('自动配置失败：'+e.message,'err');}
+ finally{if(btn)busyBtn(btn,null,false);}
+}
 
 // ---------- 配置文件编辑 ----------
 async function loadFiles(){const out=$('fout');

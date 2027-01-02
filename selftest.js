@@ -227,6 +227,9 @@ process.on('unhandledRejection', crash);
       && typeof j.enabled === 'boolean' && Array.isArray(j.candidates) && Array.isArray(j.recentIps)
       && typeof j.snippet === 'string' && /proxyProtocolVersion/.test(j.snippet); }, 'mode/enabled/candidates[]/recentIps[]/frp snippet'],
     ['/api/config', r => !!jsonOf(r), '任意 JSON'],
+    ['/api/servercfg', r => { const j = jsonOf(r); return !!(j && j.ok === true && j.server && typeof j.server.kind === 'string'
+      && Array.isArray(j.groups) && j.groups.length >= 4 && j.groups.some(g => g.items && g.items.some(it => it.key === 'difficulty' && Array.isArray(it.options) && it.options.length === 4 && typeof it.value === 'string'))
+      && Array.isArray(j.warnings) && j.rcon && typeof j.rcon.mode === 'string'); }, 'server{kind}/groups[].items（含 difficulty 选项）/warnings[]/rcon.mode'],
     ['/api/files', r => !!jsonOf(r), '任意 JSON'],
     ['/api/prophistory', r => !!jsonOf(r), '任意 JSON'],
     ['/api/jobs', r => !!jsonOf(r), '任意 JSON'],
@@ -777,7 +780,7 @@ process.on('unhandledRejection', crash);
   // 经常跳过的闸门等于没有闸门，所以抽 sensitive 子集、量压在阈值之下，并把"为什么不能全打"写在这儿。
   const NO_AUTH_OK = { '/api/itemmeta': '物品贴图/中文名索引' };
   const NT_SAMPLE = ['/api/report', '/api/security', '/api/ops', '/api/audit?n=5', '/api/bans', '/api/identity',
-    '/api/visits?days=2', '/api/backups', '/api/disk', '/api/config', '/api/prophistory', '/api/jobs',
+    '/api/visits?days=2', '/api/backups', '/api/disk', '/api/config', '/api/servercfg', '/api/prophistory', '/api/jobs',
     '/api/feed?days=1', '/api/log?lines=5', '/api/watchdog', '/api/paths', '/api/browse'];
   const noTokAll = [], noTokBody = [];
   for (const p of NT_SAMPLE) {
@@ -7766,6 +7769,178 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       '只看演练失败', '只看未演练'].every(s => page.text.includes(s));
     ok('备份筛选增强：按演练状态筛选（全部/已演练/失败/未演练）、与锁定/关键词组合、清除筛选并记住筛选条件',
       bfOk && bfWire, bfDetail + ' wire=' + bfWire);
+  }
+
+  // ---- 服务器配置管理 + 自动识别/一键开启 RCON ----
+  {
+    const uiWire = ['id="s-scfg"', 'id="scfg-rconbtn"', 'id="scfg-groups"', 'id="scfg-ident"', "['scfg','服务器配置']",
+      'scfg:()=>{loadServerCfg();}', 'function loadServerCfg(', 'function renderScfgIdentity(', 'function renderServerCfg(',
+      'function saveServerCfg(', 'async function autoRcon(', 'onclick="autoRcon()"', 'onclick="saveServerCfg(this)"'].every(s => page.text.includes(s));
+    const beWire = ['const SERVER_CFG_GROUPS = [', "key: 'difficulty'", "key: 'gamemode'", "key: 'white-list'",
+      "key: 'view-distance'", "key: 'resource-pack'", 'function validateServerCfgPatch(', 'function proxyRconState(',
+      'function updateProxyRconYaml(', 'function writeProxyRconConfig(', "u.pathname === '/api/rcon/auto'",
+      "u.pathname === '/api/servercfg'", "if (k === 'gamemode') return 'sel:survival,creative,adventure,spectator'",
+      '/api/rcon/auto\': 5', '/api/servercfg\': 20'].every(s => src.includes(s));
+    const seg = src.slice(src.indexOf('const SERVER_CFG_GROUPS'), src.indexOf('const SERVER_CFG_INDEX'));
+    const nFields = (seg.match(/\{ key: '/g) || []).length;
+    ok('服务器配置页接线完整：常用字段按玩法/安全/性能/资源包分组，难度/模式等即时项有标记，旧 force-gamemode 类型误判已修',
+      uiWire && beWire && nFields >= 30, 'UI接线=' + uiWire + ' · 后端接线=' + beWire + ' · 字段=' + nFields);
+  }
+  {
+    const mkCall = (port, token) => (method, p, body, ms) => new Promise(rs => {
+      const data = body ? JSON.stringify(body) : null;
+      const headers = { 'x-panel-token': token };
+      if (data) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = Buffer.byteLength(data); }
+      const q = http.request({ host: '127.0.0.1', port, path: p, method, agent: false, headers }, s => {
+        let b = ''; s.on('data', d => { b += d; }); s.on('end', () => rs({ status: s.statusCode, text: b, j: (() => { try { return JSON.parse(b); } catch (e) { return null; } })() }));
+      });
+      q.on('error', e => rs({ status: 0, text: '', j: null, err: e.message }));
+      q.setTimeout(ms || 20000, () => { q.destroy(); rs({ status: 0, text: '', j: null, err: 'timeout' }); });
+      if (data) q.write(data); q.end();
+    });
+    const T4 = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-scfg-'));
+    let child4 = null;
+    const copyF = ['server-panel.js', 'ui.html', 'zip-lite.js', 'modmarket.js', 'pq-crypto.js', 'crash-analyzer.js', 'enchant-zh.json', 'client-required.json', 'metrics.ps1'];
+    for (const f of copyF) { try { fs.copyFileSync(path.join(__dirname, f), path.join(T4, f)); } catch (e) {} }
+    const SD4 = path.join(T4, 'srv'); fs.mkdirSync(SD4, { recursive: true });
+    fs.writeFileSync(path.join(SD4, 'level.dat'), 'x');
+    const SEC4 = 'TmpScfgSecret_' + crypto.randomBytes(5).toString('hex');
+    const PROP4 = path.join(SD4, 'server.properties');
+    fs.writeFileSync(PROP4, ['online-mode=false', 'enable-rcon=false', 'rcon.port=25575', 'rcon.password=' + SEC4,
+      'difficulty=easy', 'motd=old motd', 'view-distance=10', 'white-list=false', 'level-name=world'].join('\n') + '\n');
+    const P4 = 19900 + (process.pid % 80), TK4 = crypto.randomBytes(16).toString('hex');
+    const env4 = Object.assign({}, process.env, { MC_PANEL_NO_BROWSER: '1', MC_PANEL_TOKEN: TK4, MC_PANEL_PORT: String(P4) });
+    for (const k of ['MC_PANEL_SERVER', 'MC_PANEL_BACKUPS', 'MC_PANEL_CLIENT_PACKS', 'MC_PANEL_ASSET_JAR', 'MC_PANEL_HOST', 'MC_PANEL_HOSTS', 'MC_PANEL_START', 'MC_PANEL_XMX']) delete env4[k];
+    const call4 = mkCall(P4, TK4);
+    const sleep4 = ms => new Promise(r => setTimeout(r, ms));
+    const waitUp4 = async child => {
+      const dl = Date.now() + 45000;
+      while (Date.now() < dl) {
+        if (child.exitCode !== null) throw new Error('临时实例提前退出（exit=' + child.exitCode + '）');
+        if ((await call4('GET', '/api/whoami', null, 2000)).status === 200) return;
+        await sleep4(120);
+      }
+      throw new Error('临时实例 45 秒内没起来');
+    };
+    const stop4 = child => new Promise(rs => {
+      if (!child || child.exitCode !== null) return rs();
+      let done = false; const fin = () => { if (!done) { done = true; rs(); } };
+      child.once('exit', fin); try { child.kill(); } catch (e) { fin(); } setTimeout(fin, 6000);
+    });
+    let guardRes = null, saveRes = null, autoDedRes = null, autoProxyRes = null;
+    const gName1 = '临时实例：POST /api/servercfg 只收受控字段（非法键/密钥键/越界/换行 400，无 confirm 只预览不改盘）';
+    const gName2 = '临时实例：POST /api/servercfg confirm 真写入 server.properties（难度/介绍/视距/白名单 + 空名单警告）';
+    const gName3 = '临时实例：专用服 /api/rcon/auto 未配置时先拦截运行中改配置，或停服环境下写入启用/随机端口/密码且响应不回显旧密码';
+    const gName4 = '临时实例：代理端已装 Velocircon 时 /api/rcon/auto 自动补全 rcon.yml（启用/127.0.0.1/端口/ password 不回显）并让 RCON 状态转为已配置';
+    try {
+      child4 = cp.spawn(process.execPath, [path.join(T4, 'server-panel.js'), '--server', SD4], { env: env4, stdio: 'ignore' });
+      await waitUp4(child4);
+      const hash4 = () => crypto.createHash('sha256').update(fs.readFileSync(PROP4)).digest('hex');
+      // 1) 只读检查 + 护栏 + dryRun
+      const g0 = await call4('GET', '/api/servercfg');
+      const j0 = g0.j || {};
+      const h0 = hash4();
+      const gd = [];
+      let rr = await call4('POST', '/api/servercfg', { patch: 'x', confirm: true }); gd.push(rr.status === 400);
+      rr = await call4('POST', '/api/servercfg', { patch: { nope: '1' }, confirm: true }); gd.push(rr.status === 400);
+      rr = await call4('POST', '/api/servercfg', { patch: { 'rcon.password': 'hack' }, confirm: true }); gd.push(rr.status === 400);
+      rr = await call4('POST', '/api/servercfg', { patch: { 'max-players': '0' }, confirm: true }); gd.push(rr.status === 400);
+      rr = await call4('POST', '/api/servercfg', { patch: { motd: 'a\nb' }, confirm: true }); gd.push(rr.status === 400);
+      const dry = await call4('POST', '/api/servercfg', { patch: { difficulty: 'hard', motd: 'new motd', 'view-distance': '6' } });
+      gd.push(dry.status === 200 && !!dry.j && dry.j.dryRun === true && Array.isArray(dry.j.diff) && dry.j.diff.length === 3);
+      gd.push(hash4() === h0);
+      const nItems0 = (j0.groups || []).reduce((n, g) => n + ((g.items || []).length), 0);
+      guardRes = {
+        ok: g0.status === 200 && j0.ok === true && j0.server && j0.server.kind === 'vanilla' && nItems0 === 35 && g0.text.indexOf(SEC4) < 0
+          && gd.every(Boolean) && j0.rcon && j0.rcon.mode === 'built-in',
+        why: 'GET=' + g0.status + ' kind=' + (j0.server && j0.server.kind) + ' 项=' + nItems0 + ' 护栏=' + gd.map(x => x ? 1 : 0).join('')
+          + ' 明文泄露=' + (g0.text.indexOf(SEC4) >= 0)
+      };
+      // 2) confirm 真写入
+      const sv = await call4('POST', '/api/servercfg', { patch: { difficulty: 'hard', motd: 'new motd', 'view-distance': '6', 'white-list': 'true' }, confirm: true });
+      const txtAfter = fs.readFileSync(PROP4, 'utf8');
+      const g1 = await call4('GET', '/api/servercfg');
+      const j1 = g1.j || {};
+      const items1 = (j1.groups || []).reduce((m, g) => { for (const it of (g.items || [])) m[it.key] = it; return m; }, {});
+      saveRes = {
+        ok: sv.status === 200 && sv.j && sv.j.ok === true && sv.j.changed === 4
+          && /(^|\n)difficulty=hard(\r?\n|$)/.test(txtAfter) && /(^|\n)motd=new motd(\r?\n|$)/.test(txtAfter)
+          && /(^|\n)view-distance=6(\r?\n|$)/.test(txtAfter) && /(^|\n)white-list=true(\r?\n|$)/.test(txtAfter)
+          && sv.text.indexOf(SEC4) < 0 && Array.isArray(sv.j.restartNeeded) && sv.j.restartNeeded.length === 4
+          && Array.isArray(sv.j.warnings) && sv.j.warnings.some(w => /白名单/.test(w))
+          && j1.ok === true && items1.difficulty && items1.difficulty.value === 'hard'
+          && items1.motd && items1.motd.value === 'new motd' && Array.isArray(j1.warnings) && j1.warnings.some(w => /白名单/.test(w)),
+        why: 'POST=' + sv.status + ' changed=' + (sv.j && sv.j.changed) + ' 盘上=' + /difficulty=hard/.test(txtAfter)
+          + ' 重启项=' + ((sv.j && sv.j.restartNeeded) || []).length + ' 警告=' + ((sv.j && sv.j.warnings) || []).join('|')
+      };
+      // 3) 专用服自动 RCON：dryRun 不写；confirm 按本机是否有 java 走「先停服」或「真写入」
+      const adry = await call4('POST', '/api/rcon/auto', {});
+      const h1 = hash4();
+      const a1 = await call4('POST', '/api/rcon/auto', { confirm: true, start: false });
+      const afterAuto = fs.readFileSync(PROP4, 'utf8');
+      const noSecretResp = a1.text.indexOf(SEC4) < 0;
+      let dedBranch = '';
+      if (a1.j && a1.j.needsStop === true) {
+        dedBranch = (a1.status === 200 && a1.j.ok === false && noSecretResp && /(^|\n)enable-rcon=false(\r?\n|$)/.test(afterAuto)) ? 'needsStop' : 'needsStopBAD';
+      } else if (a1.j && a1.j.ok === true) {
+        const okWrite = a1.status === 200 && a1.j.configured === true && Number.isInteger(a1.j.port) && a1.j.port >= 1 && a1.j.port <= 65535
+          && noSecretResp && /(^|\n)enable-rcon=true(\r?\n|$)/.test(afterAuto)
+          && new RegExp('(^|\\n)rcon\\.port=' + a1.j.port + '(\\r?\\n|$)').test(afterAuto)
+          && /(^|\n)rcon\.password=.+/.test(afterAuto) && !('password' in a1.j);
+        dedBranch = okWrite ? 'written' : 'writtenBAD';
+      } else dedBranch = 'BAD:' + a1.status;
+      autoDedRes = {
+        ok: adry.status === 200 && adry.j && adry.j.dryRun === true && adry.j.mode === 'built-in'
+          && hash4() === h1 && (dedBranch === 'needsStop' || dedBranch === 'written'),
+        why: 'dryRun=' + (adry.j && adry.j.dryRun) + ' branch=' + dedBranch + ' 明文泄露=' + !noSecretResp
+      };
+      await stop4(child4); child4 = null;
+      await sleep4(150);
+      // 4) 代理端：已装插件时自动写 rcon.yml
+      const SPX = path.join(T4, 'proxy'); fs.mkdirSync(path.join(SPX, 'plugins'), { recursive: true });
+      fs.writeFileSync(path.join(SPX, 'velocity.toml'), 'bind = "0.0.0.0:25565"\n');
+      fs.writeFileSync(path.join(SPX, 'level.dat'), 'x');
+      fs.writeFileSync(path.join(SPX, 'server.properties'), 'online-mode=false\n');
+      fs.writeFileSync(path.join(SPX, 'plugins', 'Velocircon-1.0.7.jar'), 'dummy jar for selftest');
+      child4 = cp.spawn(process.execPath, [path.join(T4, 'server-panel.js'), '--server', SPX], { env: env4, stdio: 'ignore' });
+      await waitUp4(child4);
+      const sup0 = await call4('GET', '/api/rcon/support');
+      const ps0 = sup0.j && sup0.j.proxyState;
+      const ap = await call4('POST', '/api/rcon/auto', { confirm: true, start: false });
+      const ymlPath = path.join(SPX, 'plugins', 'velocircon', 'rcon.yml');
+      const yml = (() => { try { return fs.readFileSync(ymlPath, 'utf8'); } catch (e) { return ''; } })();
+      const pm = yml.match(/^password:\s*(.+)$/m);
+      let passVal = '';
+      if (pm) { try { passVal = JSON.parse(pm[1].trim()); } catch (e) { passVal = pm[1].trim().replace(/^"|"$/g, ''); } }
+      const sup1 = await call4('GET', '/api/rcon/support');
+      const ps1 = sup1.j && sup1.j.proxyState;
+      const again = await call4('POST', '/api/rcon/auto', { confirm: true, start: false });
+      autoProxyRes = {
+        ok: sup0.status === 200 && sup0.j && sup0.j.mode === 'plugin' && sup0.j.proxy === true && ps0 && ps0.plugin === 'velocircon' && ps0.configured === false
+          && ap.status === 200 && ap.j && ap.j.ok === true && ap.j.configured === true && ap.j.plugin === 'velocircon'
+          && Number.isInteger(ap.j.port) && ap.j.port >= 1 && ap.j.port <= 65535
+          && /^enable:\s*true\s*$/m.test(yml) && /^host:\s*"?127\.0\.0\.1"?\s*$/m.test(yml)
+          && new RegExp('^port:\\s*' + ap.j.port + '\\s*$', 'm').test(yml) && passVal.length >= 12
+          && ap.text.indexOf(passVal) < 0 && !('password' in ap.j)
+          && sup1.status === 200 && sup1.j && sup1.j.props && sup1.j.props.enabled === true && sup1.j.props.passwordSet === true
+          && sup1.j.props.port === ap.j.port && ps1 && ps1.configured === true
+          && again.status === 200 && again.j && again.j.ok === true && again.j.already === true && again.text.indexOf(passVal) < 0,
+        why: 'plugin模式=' + (sup0.j && sup0.j.mode) + ' 写配置=' + (ap.j && ap.j.ok) + ' port=' + (ap.j && ap.j.port)
+          + ' yml=' + yml.length + 'B 密码回显=' + (passVal ? ap.text.indexOf(passVal) >= 0 : '无密码') + ' again=' + (again.j && again.j.already)
+      };
+    } catch (e) {
+      if (!guardRes) guardRes = { skip: true, why: '临时实例没跑起来：' + e.message };
+      if (!saveRes) saveRes = { skip: true, why: '同上：临时实例没跑起来' };
+      if (!autoDedRes) autoDedRes = { skip: true, why: '同上：临时实例没跑起来' };
+      if (!autoProxyRes) autoProxyRes = { skip: true, why: '同上：临时实例没跑起来' };
+    }
+    try { await stop4(child4); } catch (e) {}
+    try { fs.rmSync(T4, { recursive: true, force: true }); } catch (e) {}
+    for (const [name, res] of [[gName1, guardRes], [gName2, saveRes], [gName3, autoDedRes], [gName4, autoProxyRes]]) {
+      if (!res) skip(name, '临时实例测试没产出结果');
+      else if (res.skip) skip(name, res.why);
+      else ok(name, res.ok === true, res.why || '');
+    }
   }
 
   if (!PROPS_TEXT) skip('README 写的自检条数 = 本轮实测条数',

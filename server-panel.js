@@ -469,6 +469,11 @@ const TOKEN = (() => {
 class Rcon {
   constructor() { this.stats = { ok: 0, fail: 0, lastMs: 0, lastAt: 0, lastErr: '', lastCmd: '' }; }
   creds() {
+    if (KIND && KIND.proxy) {
+      const ps = proxyRconState();
+      if (!ps || !ps.configured || !ps.port) throw new Error('代理端 RCON 没配置好（需要已启用且设置非空密码的 Velocircon / Velocity-rcon 配置）');
+      return { port: ps.port, pass: ps.pass, stale: false };
+    }
     const p = readProps();
     const port = +(p['rcon.port'] || 25575), filePw = p['rcon.password'] || '';
     if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -1967,6 +1972,7 @@ function rconSupportInfo() {
   const mode = KIND.rcon;
   const proxyKey = KIND.proxy ? KIND.kind : '';
   const guide = proxyKey && RCON_GUIDE.proxy[proxyKey] ? RCON_GUIDE.proxy[proxyKey] : null;
+  const ps = proxyKey ? proxyRconState() : null;
   let installed = [];
   if (proxyKey) {
     try {
@@ -1974,16 +1980,20 @@ function rconSupportInfo() {
         .filter(f => /\.jar$/i.test(f) && /(velocircon|velocity-rcon|bungee.*rcon|rcon.*bungee)/i.test(f));
     } catch (e) {}
   }
-  const port = +(p['rcon.port'] || 25575) || 25575;
-  const enabled = String(p['enable-rcon'] || '').toLowerCase() === 'true';
+  const port = ps ? (+ps.port || +(p['rcon.port'] || 25575) || 25575) : (+(p['rcon.port'] || 25575) || 25575);
+  const enabled = ps ? !!ps.enabled : String(p['enable-rcon'] || '').toLowerCase() === 'true';
+  const passwordSet = ps ? !!ps.passwordSet : !!String(p['rcon.password'] || '');
   let portOpen = null;
   try { portOpen = listenAddrs().rcon !== null; } catch (e) {}
+  const configured = ps ? ps.configured : (enabled && passwordSet && port >= 1 && port <= 65535);
   return {
     ok: true, checkedAt: RCON_GUIDE.checkedAt, kind: KIND.kind, label: KIND.label,
     mode, proxy: !!KIND.proxy, proxyKey, guide,
     builtinNote: RCON_GUIDE.builtinNote,
-    props: { enabled, port, passwordSet: !!String(p['rcon.password'] || '') },
-    portOpen, installed,
+    props: { enabled, port, passwordSet },
+    portOpen, installed, configured,
+    proxyState: ps ? { plugin: ps.plugin, file: ps.file, files: ps.files, exists: ps.exists,
+      enabled: ps.enabled, port: ps.port, passwordSet: ps.passwordSet, host: ps.host, configured: ps.configured } : null,
     note: mode === 'built-in'
       ? '这台是专用服，RCON 是内置的；写入 server.properties 后重启即可，不用装 mod/插件。'
       : (mode === 'plugin'
@@ -8144,11 +8154,100 @@ function listenCmd() {
   return { cmd: 'ss', args: ['-ltn'] };
 }
 let listenCache = { at: 0, val: {} };
+// ---- 代理端 RCON 插件配置读取（Velocircon / Velocity-rcon）----
+// Velocity/Bungee 没有内置 RCON，要靠代理插件。以前面板只看 server.properties，代理端永远显示“未配置”，
+// 自动配置也接不上。这里统一读插件 YAML 的顶层标量，只支持能自动写配置的两个插件。
+const PROXY_RCON_CFG = {
+  velocircon: { dir: ['plugins', 'velocircon', 'rcon.yml'], enableKey: 'enable', hostKey: 'host', portKey: 'port', passKey: 'password' },
+  'velocity-rcon': { dir: ['plugins', 'velocity-rcon', 'config.yml'], enableKey: 'enabled', hostKey: 'host', portKey: 'port', passKey: 'password' }
+};
+function yamlTopScalars(txt) {
+  const out = {};
+  for (const line of String(txt || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    if (!line || /^\s/.test(line) || /^\s*#/.test(line)) continue;
+    const m = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!m) continue;
+    let raw = m[2].trim();
+    let val = '';
+    if (raw[0] === '"') {
+      let end = -1;
+      for (let i = raw.length - 1; i > 0; i--) { if (raw[i] === '"' && raw[i - 1] !== '\\') { end = i; break; } }
+      try { val = end > 0 ? JSON.parse(raw.slice(0, end + 1)) : raw.slice(1); } catch (e) { val = raw.slice(1, end > 0 ? end : undefined); }
+    } else if (raw[0] === "'") {
+      let end = -1;
+      for (let i = raw.length - 1; i > 0; i--) { if (raw[i] === "'" && raw[i - 1] !== "'") { end = i; break; } }
+      val = (end > 0 ? raw.slice(1, end) : raw.slice(1)).replace(/''/g, "'");
+    } else {
+      const i = raw.search(/\s#/);
+      if (i >= 0) raw = raw.slice(0, i).trim();
+      val = raw;
+    }
+    out[m[1]] = val;
+  }
+  return out;
+}
+function yamlScalarStr(s) { return JSON.stringify(String(s == null ? '' : s)); }
+function proxyRconPluginFiles() {
+  const out = [];
+  try {
+    for (const f of fs.readdirSync(path.join(SERVER_DIR, 'plugins'))) {
+      if (!/\.jar$/i.test(f)) continue;
+      if (/velocircon/i.test(f)) out.push({ plugin: 'velocircon', file: f });
+      else if (/velocity-rcon/i.test(f)) out.push({ plugin: 'velocity-rcon', file: f });
+      else if (/(bungee.*rcon|rcon.*bungee)/i.test(f)) out.push({ plugin: 'bungee', file: f });
+    }
+  } catch (e) {}
+  return out;
+}
+function proxyRconState() {
+  if (!KIND || !KIND.proxy) return null;
+  const files = proxyRconPluginFiles();
+  const chosen = files.find(f => f.plugin === 'velocircon') || files.find(f => f.plugin === 'velocity-rcon') || null;
+  const st = { plugin: chosen ? chosen.plugin : '', file: chosen ? chosen.file : '', files: files.map(f => f.file),
+    exists: false, configured: false, enabled: false, port: 25575, pass: '', passwordSet: false, host: '', cfgPath: '' };
+  if (!chosen) return st;
+  const spec = PROXY_RCON_CFG[chosen.plugin];
+  const abs = path.join(SERVER_DIR, ...spec.dir);
+  st.cfgPath = abs;
+  let txt = '';
+  try { txt = fs.readFileSync(abs, 'utf8'); st.exists = true; } catch (e) {}
+  if (!st.exists) return st;
+  const kv = yamlTopScalars(txt);
+  const en = String(kv[spec.enableKey] || '').trim().toLowerCase() === 'true';
+  const port = +(kv[spec.portKey] || 25575);
+  const pass = String(kv[spec.passKey] || '');
+  st.enabled = en;
+  st.port = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 0;
+  st.pass = pass;
+  st.passwordSet = !!pass.trim();
+  st.host = String(kv[spec.hostKey] || '');
+  st.configured = st.enabled && st.passwordSet && !!st.port
+    && !/^(change[_ -]?me|password|rcon|123456|admin)$/i.test(pass.trim());
+  return st;
+}
 // "这个面板自己的服务端开了 RCON 吗"——判据是**自己的 server.properties**（enable-rcon=true 且密码非空），
 // 不能只看"本机这个端口有没有人听"：干净安装/第二块面板指向空目录时，25575 可能被**同一台机器上**
 // 另一个真服占着 —— 端口在听、密码却是空的，发起 RCON 必然 reject，仪表盘就炸 500
 // （3.19.4 干净安装复检在 Windows 上当场炸出 7 条红，Linux 因网络命名空间独立反而不炸 —— 平台差其实是串台差）。
 function rconConfigProblem() {
+  if (KIND && KIND.proxy) {
+    const ps = proxyRconState();
+    if (!ps || !ps.files.length)
+      return '代理端没有内置 RCON：需要先装 RCON 插件（Velocircon / Velocity-rcon），装完重启代理';
+    if (!ps.plugin)
+      return '已装的 RCON 插件不在自动支持列表（仅自动识别 Velocircon / Velocity-rcon）：请按插件文档配置后重启代理';
+    if (!ps.exists)
+      return '找到 ' + ps.plugin + ' 插件但还没生成配置：启动一次代理或到「服务器配置」页点「一键自动配置 RCON」';
+    if (!ps.enabled)
+      return '代理端 RCON 插件还没启用：' + path.basename(ps.cfgPath) + ' 里把 ' + PROXY_RCON_CFG[ps.plugin].enableKey + ' 设为 true，改完重启代理';
+    if (!ps.passwordSet)
+      return '代理端 RCON 插件密码为空：请在 ' + path.basename(ps.cfgPath) + ' 设置非空 password 并重启代理';
+    if (!ps.port)
+      return '代理端 RCON 插件端口不合法：请在 ' + path.basename(ps.cfgPath) + ' 设置为 1–65535 的整数';
+    if (/^(change[_ -]?me|password|rcon|123456|admin)$/i.test(ps.pass.trim()))
+      return '代理端 RCON 插件还在用默认密码：请改成随机密码并重启代理';
+    return '';
+  }
   const p = readProps();
   if (String(p['enable-rcon']).trim() !== 'true')
     return '这个面板指向的服务端没开 RCON：server.properties 里要 enable-rcon=true 且 rcon.password 非空，改完重启服务端';
@@ -8169,12 +8268,15 @@ function listenAddrs() {
     const lc = listenCmd();
     const out = cp.execFileSync(lc.cmd, lc.args, { encoding: 'utf8', timeout: 6000, stdio: ['ignore', 'pipe', 'ignore'] });
     const p = readProps();
-    const want = { game: ':' + (p['server-port'] || 25565), rcon: ':' + (p['rcon.port'] || 25575) };
+    const ps = KIND && KIND.proxy ? proxyRconState() : null;
+    const gamePort = KIND && KIND.proxy ? '' : (p['server-port'] || 25565);
+    const rconPort = ps ? (ps.port || p['rcon.port'] || 25575) : (p['rcon.port'] || 25575);
+    const want = { game: gamePort ? ':' + gamePort : null, rcon: ':' + rconPort };
     for (const line of String(out).split(/\r?\n/)) {
       if (!/LISTEN/i.test(line)) continue;
       for (const m of line.match(/(\S+):(\d+)/g) || []) {
         const port = m.slice(m.lastIndexOf(':'));
-        const kind = port === want.game ? 'game' : port === want.rcon ? 'rcon' : null;
+        const kind = want.game && port === want.game ? 'game' : port === want.rcon ? 'rcon' : null;
         if (!kind) continue;
         // IPv6 的 `[::]:25575`：含义和 0.0.0.0 一样是所有网卡，`[::1]` 才等价于本机回环。
         // 不归一的话安全体检会拿到 "[::" 这种谁都认不出的地址，既不报高危也不报安全。
@@ -8325,8 +8427,187 @@ function keyType(k, v) {
   if (/^(true|false)$/i.test(String(v == null ? '' : v))) return 'bool';
   if (/^\d+$/.test(v)) return 'num';
   if (k === 'difficulty') return 'sel:peaceful,easy,normal,hard';
-  if (k === 'gamemode' || k === 'force-gamemode') return 'sel:survival,creative,adventure,spectator';
+  if (k === 'gamemode') return 'sel:survival,creative,adventure,spectator';
   return 'txt';
+}
+
+// ---- 服务器配置管理（「服务器配置」页）----
+// 把散在 server.properties 里的常用项按玩法/安全/性能/消息分组，前端直接渲染成下拉框/开关/输入框，
+// 不用用户手改文件。字段白名单也是写入校验的白名单：新页面只能改这里列出的键。
+const SERVER_CFG_GROUPS = [
+  { id: 'game', title: '玩法与模式', hint: '难度、游戏模式、人数与出生点规则；保存会写入 server.properties。', items: [
+    { key: 'difficulty', label: '游戏难度', type: 'select', default: 'easy', live: 'difficulty',
+      options: [['peaceful', '和平'], ['easy', '简单'], ['normal', '普通'], ['hard', '困难']],
+      hint: '服务器运行时还会立刻执行 /difficulty，当前世界马上切换；同时写入下次启动配置。' },
+    { key: 'gamemode', label: '默认游戏模式', type: 'select', default: 'survival', live: 'defaultgamemode',
+      options: [['survival', '生存'], ['creative', '创造'], ['adventure', '冒险'], ['spectator', '旁观']],
+      hint: '新玩家/新世界的默认模式；运行中会执行 /defaultgamemode 立即调整默认值。' },
+    { key: 'force-gamemode', label: '进服强制使用默认模式', type: 'bool', default: 'false',
+      hint: '开启后玩家每次进服都会被切到上面的默认游戏模式。' },
+    { key: 'hardcore', label: '极限模式', type: 'bool', default: 'false', danger: true,
+      hint: '死亡后会变成旁观者；世界创建后再切换风险较高，请先备份。' },
+    { key: 'allow-flight', label: '允许飞行', type: 'bool', default: 'false',
+      hint: '关闭时生存/冒险模式飞行会被踢出；创造模式和管理员不受影响。' },
+    { key: 'max-players', label: '最大玩家数', type: 'int', default: '20', min: 1, max: 1000, unit: '人' },
+    { key: 'motd', label: '服务器列表介绍（MOTD）', type: 'text', default: 'A Minecraft Server', max: 120,
+      placeholder: '显示在多人游戏列表里的服务器名' },
+    { key: 'player-idle-timeout', label: '空闲自动踢出', type: 'int', default: '0', min: 0, max: 1440, unit: '分钟',
+      hint: '玩家多久没操作会被踢出；0 表示不踢出。' },
+    { key: 'pause-when-empty-seconds', label: '没人时暂停世界', type: 'int', default: '0', min: 0, max: 86400, unit: '秒',
+      hint: '服务器里没有玩家超过这个秒数后暂停世界；0 表示不暂停。' },
+    { key: 'spawn-protection', label: '出生点保护半径', type: 'int', default: '16', min: 0, max: 512, unit: '格',
+      hint: '非管理员不能破坏这个范围内的方块；0 表示关闭保护。' }
+  ] },
+  { id: 'access', title: '世界与访问安全', hint: '白名单、正版验证、列表显示与防代理连接；修改后重启服务器生效。', items: [
+    { key: 'generate-structures', label: '生成结构', type: 'bool', default: 'true',
+      hint: '新世界是否生成村庄、要塞等结构；只影响之后新生成的地形。' },
+    { key: 'max-world-size', label: '最大世界边界', type: 'int', default: '29999984', min: 1, max: 29999984, unit: '格' },
+    { key: 'white-list', label: '启用白名单', type: 'bool', default: 'false', danger: true,
+      hint: '只有名单里的玩家能进服；名单为空时谁都进不来，先到「封禁与名单」添加名字。' },
+    { key: 'enforce-whitelist', label: '强制白名单', type: 'bool', default: 'false',
+      hint: '开启后移除名单的玩家会被立刻踢出。' },
+    { key: 'online-mode', label: '正版验证', type: 'bool', default: 'true', danger: true,
+      hint: '开启时只允许正版账号进入；离线服请关闭并确认登录密码机制正常。' },
+    { key: 'enforce-secure-profile', label: '强制安全聊天签名', type: 'bool', default: 'true',
+      hint: '要求玩家使用带聊天签名的客户端；离线客户端开启后可能无法连接。' },
+    { key: 'hide-online-players', label: '隐藏在线玩家列表', type: 'bool', default: 'false',
+      hint: '开启后服务器列表不显示在线玩家名字。' },
+    { key: 'enable-status', label: '允许服务器列表查询', type: 'bool', default: 'true',
+      hint: '关闭后服务器列表会显示为离线；面板的状态检测不受影响。' },
+    { key: 'prevent-proxy-connections', label: '禁止代理连接', type: 'bool', default: 'false',
+      hint: '使用内网穿透/反向代理时保持关闭，否则玩家会连不上。' },
+    { key: 'log-ips', label: '记录玩家 IP', type: 'bool', default: 'true',
+      hint: '关闭后无法按 IP 封禁和管理访问记录。' }
+  ] },
+  { id: 'perf', title: '性能与网络', hint: '视距、实体范围、压缩与写盘策略；调低视距通常能明显减轻卡顿。', items: [
+    { key: 'view-distance', label: '玩家视距', type: 'int', default: '10', min: 3, max: 32, unit: '区块',
+      hint: '服务器发给客户端的地形范围；越大越吃带宽和 CPU。' },
+    { key: 'simulation-distance', label: '模拟距离', type: 'int', default: '10', min: 3, max: 32, unit: '区块',
+      hint: '怪物、红石、农作物等实际运算的范围。' },
+    { key: 'entity-broadcast-range-percentage', label: '实体广播范围', type: 'int', default: '100', min: 10, max: 1000, unit: '%' },
+    { key: 'network-compression-threshold', label: '网络压缩阈值', type: 'int', default: '256', min: -1, max: 65535, unit: '字节',
+      hint: '-1 关闭压缩；0 全部压缩；默认 256。' },
+    { key: 'max-tick-time', label: '单 tick 超时', type: 'int', default: '60000', min: -1, max: 600000, unit: '毫秒',
+      hint: '单次 tick 超过该值会被看门狗判定卡死；-1 关闭看门狗。' },
+    { key: 'rate-limit', label: '每玩家数据包限速', type: 'int', default: '0', min: 0, max: 1000000, unit: '包/秒',
+      hint: '0 表示不限制。' },
+    { key: 'sync-chunk-writes', label: '同步写入区块', type: 'bool', default: 'true',
+      hint: '开启更安全（掉电不容易丢区块），关闭可能更流畅。' },
+    { key: 'use-native-transport', label: '本地网络传输优化', type: 'bool', default: 'true',
+      hint: 'Linux 上可优化网络读写；遇到兼容问题可关闭。' }
+  ] },
+  { id: 'resource', title: '资源包与消息', hint: '服务器资源包、刷屏阈值与管理员广播。', items: [
+    { key: 'require-resource-pack', label: '强制资源包', type: 'bool', default: 'false',
+      hint: '未接受资源包的玩家会被踢出。' },
+    { key: 'resource-pack', label: '资源包地址', type: 'text', default: '', max: 1000, placeholder: 'https://…（留空表示不启用）' },
+    { key: 'resource-pack-prompt', label: '资源包提示文字', type: 'text', default: '', max: 200, placeholder: '可选，用中文告诉玩家为什么需要资源包' },
+    { key: 'broadcast-console-to-ops', label: '控制台消息发给管理员', type: 'bool', default: 'true' },
+    { key: 'broadcast-rcon-to-ops', label: 'RCON 消息发给管理员', type: 'bool', default: 'true' },
+    { key: 'chat-spam-threshold-seconds', label: '聊天刷屏阈值', type: 'int', default: '10', min: 0, max: 3600, unit: '秒' },
+    { key: 'command-spam-threshold-seconds', label: '指令刷屏阈值', type: 'int', default: '10', min: 0, max: 3600, unit: '秒' }
+  ] }
+];
+const SERVER_CFG_INDEX = {};
+for (const g of SERVER_CFG_GROUPS) for (const it of g.items) SERVER_CFG_INDEX[it.key] = Object.assign({ group: g.id, groupTitle: g.title }, it);
+
+function serverCfgValue(it, raw) {
+  if (raw === undefined || raw === null) return it.default !== undefined ? String(it.default) : '';
+  const s = String(raw);
+  if (it.type === 'bool') {
+    const low = s.trim().toLowerCase();
+    if (low === 'true' || low === 'false') return low;
+    return it.default || 'false';
+  }
+  return s;
+}
+function validateServerCfgPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { error: 'patch 要是一个对象（{"键":"值"}）' };
+  const keys = Object.keys(patch);
+  if (!keys.length) return { error: '没有要保存的改动' };
+  const out = {};
+  for (const k of keys) {
+    const it = SERVER_CFG_INDEX[k];
+    if (!it) return { error: '不支持在这里修改配置项：' + String(k).slice(0, 40) };
+    const raw = patch[k];
+    if (raw !== null && typeof raw === 'object') return { error: it.label + ' 的值格式不对' };
+    const v = String(raw === undefined || raw === null ? '' : raw).trim();
+    if (it.type === 'bool') {
+      if (v !== 'true' && v !== 'false') return { error: it.label + ' 只能是开启或关闭' };
+      out[k] = v;
+    } else if (it.type === 'select') {
+      if (!it.options.some(o => o[0] === v)) return { error: it.label + ' 不在允许的选项中' };
+      out[k] = v;
+    } else if (it.type === 'int') {
+      if (!/^-?\d+$/.test(v)) return { error: it.label + ' 要填整数（现在是「' + v.slice(0, 20) + '」）' };
+      const n = Number(v);
+      if (!Number.isSafeInteger(n) || n < it.min || n > it.max)
+        return { error: it.label + ' 要在 ' + it.min + '–' + it.max + ' 之间' };
+      out[k] = String(n);
+    } else {
+      if (/[\r\n\0]/.test(v)) return { error: it.label + ' 不能包含换行或控制字符' };
+      if (v.length > (it.max || 200)) return { error: it.label + ' 最多 ' + (it.max || 200) + ' 个字符' };
+      out[k] = v;
+    }
+  }
+  return { values: out };
+}
+
+// 更新/新建代理端 RCON 插件 YAML：保留已有其它键与注释，只改 enable/host/port/password；
+// 已有配置里 host 是 0.0.0.0 / :: 时改回 127.0.0.1（面板只从本机连 RCON，没必要对外网暴露）。
+function updateProxyRconYaml(plugin, old, port, pass) {
+  const spec = PROXY_RCON_CFG[plugin];
+  let lines = String(old || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  const top = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i] || /^\s/.test(lines[i]) || /^\s*#/.test(lines[i])) continue;
+    const m = lines[i].match(/^([A-Za-z0-9_-]+)\s*:/);
+    if (m && !top.has(m[1])) top.set(m[1], i);
+  }
+  const oldKv = yamlTopScalars(old || '');
+  const setTop = (k, v) => {
+    if (top.has(k)) lines[top.get(k)] = k + ': ' + v;
+    else { lines.push(k + ': ' + v); top.set(k, lines.length - 1); }
+  };
+  setTop(spec.enableKey, 'true');
+  const oldHost = String(oldKv[spec.hostKey] || '').trim();
+  setTop(spec.hostKey, !oldHost || oldHost === '0.0.0.0' || oldHost === '::' ? '127.0.0.1' : oldHost);
+  setTop(spec.portKey, String(port));
+  setTop(spec.passKey, yamlScalarStr(pass));
+  if (plugin === 'velocircon') {
+    if (!top.has('colors')) lines.push('colors: true');
+    if (!top.has('console-output')) lines.push('console-output: true');
+    if (!top.has('permissions')) lines.push('permissions:', '  luck-perms:', '    enable: false', '    group: ""', '  regex:', '    enable: true', '    regex: ".*"');
+  } else {
+    if (!top.has('allowed-ips')) lines.push('allowed-ips:', '  - "127.0.0.1"');
+    if (!top.has('max-clients')) lines.push('max-clients: 3');
+    if (!top.has('response-delay-ms')) lines.push('response-delay-ms: 100');
+  }
+  return lines.join('\n') + '\n';
+}
+function writeProxyRconConfig(plugin, port, pass) {
+  const spec = PROXY_RCON_CFG[plugin];
+  if (!spec) throw new Error('不支持的代理 RCON 插件：' + plugin);
+  const abs = path.join(SERVER_DIR, ...spec.dir);
+  const exists = fs.existsSync(abs);
+  let old = '';
+  try { old = fs.readFileSync(abs, 'utf8'); } catch (e) {}
+  const txt = updateProxyRconYaml(plugin, old, port, pass);
+  if (old === txt) return { ok: true, path: abs, changed: false };
+  if (exists) { try { snapshotConfigFile(abs, '自动配置代理 RCON'); } catch (e) {} }
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, txt);
+  try { lockFile(abs); } catch (e) {}
+  return { ok: true, path: abs, changed: true };
+}
+async function chooseRconPort(preferred) {
+  const p = Number(preferred);
+  if (Number.isInteger(p) && p >= 1 && p <= 65535 && !(await portOpen(p))) return p;
+  for (let q = 25575; q <= 25625; q++) {
+    if (await portOpen(q)) continue;
+    return q;
+  }
+  return null;
 }
 
 // ============================ 安全体检（带一键修复） ============================
@@ -8897,7 +9178,7 @@ function assetLimited(ip) {
   return false;
 }
 const WRITE_LIMITS = { default: 120, '/api/cmd': 40, '/api/batch': 20, '/api/talk': 30, '/api/bot': 60, '/api/give': 40, '/api/fix': 20, '/api/harden': 5, '/api/rotate-rcon': 3, '/api/server': 6, '/api/backup': 6, '/api/backups/protect': 30, '/api/backups/delete': 30, '/api/backups/trim': 30, '/api/retention': 30, '/api/cleanup': 3, '/api/download': 10, '/api/password': 30, '/api/ban': 30, '/api/banip': 20, '/api/whitelist/bulk': 10, '/api/playerop': 40, '/api/tp': 40, '/api/prophistory': 20, '/api/jobs': 60, '/api/jobs/import': 20, '/api/notes': 40, '/api/notes/import': 10, '/api/modintegrity': 3, '/api/bots': 60, '/api/ops': 8, '/api/rebuild-assets': 3, '/api/alerts': 30, '/api/alerts/check': 10, '/api/mod/stage': 20, '/api/mod/fetch': 6, '/api/mod/install': 12, '/api/mod/stage/remove': 30, '/api/mod/toggle': 20, '/api/mod/delete': 10, '/api/mod/rollback': 8, '/api/modcheck/quarantine': 6, '/api/filehistory': 20,
-  '/api/servers': 20, '/api/setup/rcon': 5, '/api/setup/scan': 10, '/api/rcon/plugin': 3, '/api/runtime': 20, '/api/realip/enable': 5, '/api/realip/mod': 3,
+  '/api/servers': 20, '/api/setup/rcon': 5, '/api/rcon/auto': 5, '/api/servercfg': 20, '/api/setup/scan': 10, '/api/rcon/plugin': 3, '/api/runtime': 20, '/api/realip/enable': 5, '/api/realip/mod': 3,
   '/api/modmarket/stage': 6, '/api/modmarket/key': 10, '/api/crash/analyze': 30, '/api/mod/updates/apply': 4,
   '/api/pq/create': 3, '/api/pq/unlock': 6, '/api/pq/lock': 20, '/api/pq/rotate-token': 3, '/api/pq/backup/encrypt': 4,
   '/api/pq/backup/decrypt': 4, '/api/pq/backup/sign': 6, '/api/pq/backup/verify': 20,
@@ -12140,19 +12421,299 @@ WantedBy=multi-user.target
       }
       if (KIND.rcon !== 'built-in') return send(200, { ok: false, mode: KIND.rcon || 'unknown',
         note: '这个服务端类型（' + KIND.label + '）没有可用的内置 RCON 方案，面板不硬写 server.properties。' });
-      if (javaProc()) return send(409, { error: '游戏服正在跑。改 RCON 密码/端口要重启才生效，先停服再开启，免得面板和服各用一套密码。' });
       const p = readProps();
       const enabled = String(p['enable-rcon'] || '').toLowerCase() === 'true';
       const port = String(p['rcon.port'] || '25575').trim() || '25575';
-      if (enabled && p['rcon.password'] && /^\d+$/.test(port)) {
+      // 已经配好就直接报 already，不要因为服正在跑而回 409 —— 之前顺序反了，点「检查/补全配置」明明没问题却被拒。
+      if (enabled && p['rcon.password'] && /^\d{1,5}$/.test(port) && +port >= 1 && +port <= 65535) {
         return send(200, { ok: true, already: true, port: +port, note: 'enable-rcon 已经开着，端口 ' + port + '，密码也在；直接重启游戏服让面板连上。' });
       }
+      if (javaProc()) return send(409, { error: '游戏服正在跑。改 RCON 密码/端口要重启才生效，先停服再开启，免得面板和服各用一套密码。' });
       const pw = p['rcon.password'] || crypto.randomBytes(18).toString('base64url');
       if (!/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) return send(400, { error: 'rcon.port 不是合法端口：' + port + '（先在「设置」页改好再点）' });
       writeProps({ 'enable-rcon': 'true', 'rcon.port': port, 'rcon.password': pw });
       audit('panel', '首次配置：写入内置 RCON（端口 ' + port + '，密码随机生成，不在响应里回显）');
       return send(200, { ok: true, port: +port,
         note: '已写好 enable-rcon=true、rcon.port=' + port + ' 和一条随机密码（不回显）。下一步：到「进程/穿透」页启动游戏服，等它启动完成后面板会自动连上。' });
+    }
+    // ---------- 自动识别 + 一键配置 RCON（专用服内置 / 代理端插件） ----------
+    if (u.pathname === '/api/rcon/auto' && req.method === 'POST') {
+      const b = await readBody(req);
+      if (!SERVER_DIR) return send(400, { error: '还没找到服务端目录，先到「设置」页指定服务端目录。' });
+      const mode = KIND.rcon || 'unknown';
+      const guide = KIND.proxy ? (RCON_GUIDE.proxy[KIND.kind] || null) : null;
+      const sanitizedProxy = () => {
+        const ps = proxyRconState();
+        if (!ps) return null;
+        return { plugin: ps.plugin, file: ps.file, files: ps.files, exists: ps.exists, enabled: ps.enabled,
+          port: ps.port, passwordSet: ps.passwordSet, host: ps.host, configured: ps.configured };
+      };
+      if (b.confirm !== true) {
+        let action = 'none';
+        if (mode === 'built-in') action = rconConfigured() ? 'check' : (javaProc() ? 'needsStop' : 'configure');
+        else if (mode === 'plugin') {
+          const ps = proxyRconState();
+          if (ps && ps.configured) action = 'check';
+          else if (!ps || !ps.files.length) action = (guide && (guide.plugins || []).some(x => x.auto)) ? 'installAndConfigure' : 'manual';
+          else if (ps.plugin) action = 'configure';
+          else action = 'manual';
+        }
+        return send(200, { dryRun: true, mode, kind: KIND.kind, label: KIND.label, action,
+          proxyState: sanitizedProxy(),
+          note: mode === 'built-in'
+            ? '会检查内置 RCON；没开时生成随机密码并写入 server.properties，默认还会自动启动已停止的游戏服。'
+            : mode === 'plugin'
+              ? '代理端会检查 RCON 插件；未安装时自动安装带 API 的兼容插件并写入配置，已装则补全配置。密码不会回显。'
+              : '当前服务端类型（' + KIND.label + '）没有可自动配置的 RCON 方案。' });
+      }
+      if (mode === 'built-in') {
+        const p = readProps();
+        const enabled = String(p['enable-rcon'] || '').toLowerCase() === 'true';
+        const rawPort = String(p['rcon.port'] || '').trim();
+        const curPort = /^\d{1,5}$/.test(rawPort) ? +rawPort : 0;
+        const curPw = String(p['rcon.password'] || '');
+        if (enabled && curPw.trim() && curPort >= 1 && curPort <= 65535) {
+          let active = false;
+          try { active = await portOpen(curPort); } catch (e2) {}
+          let connected = false, probeNote = '';
+          if (active) {
+            try { await rcon.cmd('list'); connected = true; }
+            catch (e) { probeNote = safeErr(e); }
+          }
+          let started = false, startErr = '';
+          if (!active && !javaProc() && b.start !== false) {
+            try {
+              const sr = await startServer('检查 RCON 配置后启动游戏服');
+              started = !!sr.ok;
+              if (!sr.ok) startErr = sr.why || '启动失败';
+            } catch (e) { startErr = safeErr(e); }
+          }
+          return send(200, { ok: true, already: true, active, connected, port: curPort, mode, kind: KIND.kind, label: KIND.label,
+            started, startError: startErr,
+            note: connected
+              ? '内置 RCON 已经就绪并能连上（端口 ' + curPort + '）。'
+              : active
+                ? 'RCON 端口在监听，但连接测试没通过：' + probeNote
+                : started
+                  ? '内置 RCON 配置已就绪（端口 ' + curPort + '），已自动启动游戏服，启动完成后面板会自动连上。'
+                  : '内置 RCON 配置已就绪（端口 ' + curPort + '），'
+                    + (startErr ? ('自动启动失败：' + startErr + '。') : '游戏服当前没在运行，启动后即可连接。') });
+        }
+        if (javaProc()) return send(200, { ok: false, needsStop: true, mode, kind: KIND.kind, label: KIND.label,
+          note: '检测到 RCON 还没配置好，但游戏服正在运行。改 RCON 要重启一次才生效：请先到「进程/穿透」停服，再回来点「一键自动配置 RCON」。' });
+        let port = 0;
+        try { port = await chooseRconPort(curPort || 25575); } catch (e2) {}
+        if (!port) return send(200, { ok: false, error: '找不到可用的 RCON 端口（25575 起都已占用），先释放一个端口再试。' });
+        const reusePw = !!curPw.trim();
+        const pw = reusePw ? curPw : crypto.randomBytes(18).toString('base64url');
+        writeProps({ 'enable-rcon': 'true', 'rcon.port': String(port), 'rcon.password': pw });
+        listenCache.at = 0;
+        audit('panel', '自动配置内置 RCON：端口 ' + port + '，密码' + (reusePw ? '沿用已填写的值' : '随机生成，不在响应里回显'));
+        let started = false, startErr = '';
+        if (b.start !== false) {
+          try {
+            const sr = await startServer('自动配置 RCON 后启动');
+            started = !!sr.ok;
+            if (!sr.ok) startErr = sr.why || '启动失败';
+          } catch (e) { startErr = safeErr(e); }
+        }
+        return send(200, { ok: true, configured: true, already: false, port, mode, kind: KIND.kind, label: KIND.label,
+          started, startError: startErr,
+          note: '已自动写入 RCON 配置（端口 ' + port + '，' + (reusePw ? '沿用已填写的密码' : '随机密码不回显') + '）。'
+            + (started ? '已自动启动游戏服，启动完成后面板会自动连上。'
+              : b.start === false ? '未自动启动；下次启动游戏服后生效。'
+                : '没能在配置后自动启动游戏服：' + (startErr || '原因未知') + '。请到「进程/穿透」手动启动。') });
+      }
+      if (mode === 'plugin') {
+        let ps = proxyRconState();
+        if (ps && ps.configured) {
+          let active = false;
+          try { active = await portOpen(ps.port); } catch (e2) {}
+          let started = false, startErr = '';
+          if (!active && !javaProc() && b.start !== false) {
+            try {
+              const sr = await startServer('检查代理 RCON 配置后启动代理');
+              started = !!sr.ok;
+              if (!sr.ok) startErr = sr.why || '启动失败';
+            } catch (e) { startErr = safeErr(e); }
+          }
+          return send(200, { ok: true, already: true, active, port: ps.port, mode, kind: KIND.kind, label: KIND.label,
+            plugin: ps.plugin, proxyState: sanitizedProxy(), started, startError: startErr,
+            note: '代理端 RCON（' + ps.plugin + '）已经配置好（端口 ' + ps.port + '）'
+              + (active ? '，端口正在监听。' : started ? '，已自动启动代理，启动完成后即可连接。'
+                : startErr ? ('，自动启动失败：' + startErr + '。') : '；启动/重启代理后生效。') });
+        }
+        if (ps && ps.files.length && !ps.plugin) {
+          return send(200, { ok: false, manual: true, installed: ps.files, plugins: (guide && guide.plugins) || [],
+            mode, kind: KIND.kind, label: KIND.label,
+            note: 'plugins/ 里已有 ' + ps.files.join('、') + '，但它不在自动配置支持列表（仅 Velocircon / Velocity-rcon）。请按插件文档填写配置并重启代理。' });
+        }
+        let chosen = ps && ps.plugin ? ps.plugin : '';
+        if (!chosen) {
+          const entry = guide && (guide.plugins || []).find(x => x.auto) || null;
+          if (!entry) {
+            return send(200, { ok: false, manual: true, plugins: (guide && guide.plugins) || [],
+              mode, kind: KIND.kind, label: KIND.label,
+              note: KIND.label + ' 没有可自动下载的 RCON 插件；请到「设置」页 RCON 卡片查看手动安装说明。' });
+          }
+          // 自动安装与 /api/rcon/plugin 相同的流程：Modrinth 取回 → SHA1 校验 → 预检 → 安装
+          const rt = Object.assign({}, serverRuntime(), { kind: KIND.kind, family: 'proxy', mc: '', loader: '', loaderName: KIND.label });
+          let staged = [];
+          try {
+            const out = await stageMarketProject('modrinth', entry.projectId, { kind: 'plugin', runtime: rt });
+            if (!out.ok) return send(200, { ok: false, plugin: entry, error: out.error || '取不到这个插件' });
+            staged = (out.staged || []).map(s => readStage(s.id)).filter(Boolean);
+            if (!staged.length) return send(200, { ok: false, plugin: entry, error: (out.errors || []).join('；') || '取回后没有可安装的 jar' });
+            const ins = installStagedBatch(staged, false, { runtime: rt });
+            if (!ins.ok) {
+              for (const st of staged) { try { fs.unlinkSync(st.path); } catch (e2) {} try { fs.unlinkSync(path.join(MOD_STAGING, st.id + '.json')); } catch (e2) {} }
+              return send(200, { ok: false, plugin: entry, blocked: ins.blocked || [], error: ins.error || ins.note || '安装前检查没通过' });
+            }
+            chosen = entry.id;
+          } catch (e) {
+            for (const st of staged) { try { fs.unlinkSync(st.path); } catch (e2) {} try { fs.unlinkSync(path.join(MOD_STAGING, st.id + '.json')); } catch (e2) {} }
+            return send(200, { ok: false, plugin: entry, error: '安装插件失败：' + safeErr(e) });
+          }
+        }
+        if (!PROXY_RCON_CFG[chosen]) {
+          return send(200, { ok: false, manual: true, mode, kind: KIND.kind, label: KIND.label,
+            note: '插件 ' + chosen + ' 不在自动配置支持列表，请手动配置。' });
+        }
+        ps = proxyRconState();
+        let port = 0;
+        try { port = await chooseRconPort(ps && ps.port ? ps.port : 25575); } catch (e2) {}
+        if (!port) return send(200, { ok: false, error: '找不到可用的 RCON 端口（25575 起都已占用），先释放一个端口再试。' });
+        const weakPass = /^(change[_ -]?me|password|rcon|123456|admin)$/i.test(String((ps && ps.pass) || '').trim());
+        const reuseProxyPw = !!(ps && ps.passwordSet && !weakPass);
+        const pass = reuseProxyPw ? ps.pass : crypto.randomBytes(18).toString('base64url');
+        try { writeProxyRconConfig(chosen, port, pass); }
+        catch (e) { return send(200, { ok: false, error: '写代理 RCON 配置失败：' + safeErr(e) }); }
+        listenCache.at = 0;
+        const running = !!javaProc();
+        audit('panel', '自动配置代理 RCON：' + chosen + '，端口 ' + port + '，密码' + (reuseProxyPw ? '沿用已有值' : '随机生成，不在响应里回显'));
+        let started = false, startErr = '', needsRestart = running;
+        if (!running && b.start !== false) {
+          try {
+            const sr = await startServer('自动配置代理 RCON 后启动');
+            started = !!sr.ok;
+            if (!sr.ok) startErr = sr.why || '启动失败';
+          } catch (e) { startErr = safeErr(e); }
+        }
+        return send(200, { ok: true, configured: true, already: false, plugin: chosen, port, mode, kind: KIND.kind, label: KIND.label,
+          proxyState: sanitizedProxy(), started, needsRestart, startError: startErr,
+          note: '已自动配置代理 RCON（' + chosen + '，端口 ' + port + '，'
+            + (reuseProxyPw ? '沿用已有密码' : '随机密码不回显') + '）。'
+            + (needsRestart ? '代理正在运行：请到「进程/穿透」重启代理后 RCON 才会加载新配置。'
+              : started ? '已自动启动代理，启动完成后即可连接。'
+                : b.start === false ? '未自动启动；下次启动代理后生效。'
+                  : '没能在配置后自动启动代理：' + (startErr || '原因未知') + '。请到「进程/穿透」手动启动。') });
+      }
+      return send(200, { ok: false, mode, kind: KIND.kind, label: KIND.label,
+        note: '这个服务端类型（' + KIND.label + '）没有可自动配置的 RCON 方案。' });
+    }
+    // ---------- 服务器配置管理（友好分组表单，取代手改 server.properties） ----------
+    if (u.pathname === '/api/servercfg') {
+      if (req.method === 'GET') {
+        const p = readProps();
+        const rt = serverRuntime();
+        let rinfo;
+        try { rinfo = rconSupportInfo(); } catch (e) { rinfo = { ok: false, mode: KIND.rcon, note: safeErr(e) }; }
+        const javaRunning = !!javaProc();
+        const gamePort = +(p['server-port'] || 25565) || 25565;
+        let gameOpen = false;
+        try { gameOpen = await portOpen(gamePort); } catch (e2) {}
+        const groups = SERVER_CFG_GROUPS.map(g => ({
+          id: g.id, title: g.title, hint: g.hint,
+          items: g.items.map(it => {
+            const present = Object.prototype.hasOwnProperty.call(p, it.key);
+            return Object.assign({}, it, { value: serverCfgValue(it, present ? p[it.key] : undefined), present });
+          })
+        }));
+        const warnings = [];
+        if (!SERVER_DIR || !path.isAbsolute(String(PROPS))) warnings.push('还没找到服务端目录，当前显示的是默认值，不能保存。请先到「设置」页指定服务端目录。');
+        if (propBool(p, 'white-list')) {
+          let wl = null;
+          try { wl = json(path.join(SERVER_DIR, 'whitelist.json'), []); } catch (e2) {}
+          if (!Array.isArray(wl) || !wl.length) warnings.push('白名单已开启，但 whitelist.json 是空的：包括你在内谁都进不来。请先到「封禁与名单」添加玩家名字。');
+        }
+        if (p['online-mode'] !== undefined && !propBool(p, 'online-mode', true)) warnings.push('正版验证已关闭：离线客户端也能进服，请确认登录密码机制正常工作。');
+        return send(200, {
+          ok: true,
+          server: { dir: SERVER_DIR || '', found: !!(SERVER_DIR && (hasWorld(SERVER_DIR) || KIND.proxy || KIND.kind !== 'unknown')),
+            kind: KIND.kind, kindLabel: KIND.label, proxy: !!KIND.proxy,
+            mc: rt.mc || '', mcSource: rt.mcSource || '', loader: rt.loader || '', loaderName: rt.loaderName || '',
+            javaRunning, running: javaRunning || gameOpen, gameOpen,
+            gamePort, worldName: p['level-name'] || 'world' },
+          rcon: Object.assign({}, rinfo, { stats: rcon.stats }),
+          groups, warnings,
+          editUrl: '/api/config', histUrl: '/api/prophistory'
+        });
+      }
+      if (req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b || !b.patch || typeof b.patch !== 'object' || Array.isArray(b.patch))
+          return send(400, { error: 'patch 要是一个对象（{"键":"值"}）' });
+        if (!SERVER_DIR || !path.isAbsolute(String(PROPS)))
+          return send(400, { error: '还没找到服务端目录，不能改 server.properties（先到「设置」页指定服务端目录）' });
+        const v = validateServerCfgPatch(b.patch);
+        if (v.error) return send(400, { error: v.error });
+        const p = readProps();
+        const diff = [], patch = {};
+        for (const k of Object.keys(v.values)) {
+          const old = p[k] === undefined ? '' : String(p[k]);
+          if (old === v.values[k]) continue;
+          patch[k] = v.values[k];
+          diff.push({ key: k, label: SERVER_CFG_INDEX[k].label, from: old, to: v.values[k] });
+        }
+        if (!Object.keys(patch).length) return send(200, { ok: true, changed: 0, diff: [], applied: [], restartNeeded: [], warnings: [], note: '没有实际改动（值都和当前配置一样）。' });
+        if (b.confirm !== true) return send(200, { dryRun: true, changed: Object.keys(patch).length, patch, diff,
+          note: '确认后会写入 server.properties，并自动留一份可回滚的快照。' });
+        // 立即生效命令只在保存前 RCON 本来就可连时尝试，避免刚写进去的 difficulty 误导成“已经可用”
+        const liveWanted = [];
+        for (const k of Object.keys(patch)) {
+          const it = SERVER_CFG_INDEX[k];
+          if (!it.live) continue;
+          liveWanted.push({ key: k, label: it.label, cmd: it.live + ' ' + patch[k] });
+        }
+        const wasRconReady = rconConfigured();
+        let wasRconActive = false;
+        if (liveWanted.length && wasRconReady) { try { wasRconActive = listenAddrs().rcon !== null; } catch (e2) {} }
+        try { writeProps(patch); }
+        catch (e) { return send(e.badRequest ? 400 : 500, { error: safeErr(e) }); }
+        audit('panel', '服务器配置页保存：' + diff.map(d => d.key + '=' + String(d.to).slice(0, 60)).join(' '));
+        const applied = [], applyErrors = [];
+        if (liveWanted.length && wasRconReady && wasRconActive) {
+          for (const a of liveWanted) {
+            try { await rcon.cmd(a.cmd); applied.push({ key: a.key, label: a.label, value: patch[a.key], cmd: a.cmd }); }
+            catch (e) { applyErrors.push(a.label + '：' + safeErr(e)); break; }
+          }
+        } else if (liveWanted.length && wasRconReady && !wasRconActive) {
+          applyErrors.push('RCON 端口当前未监听，未执行立即切换命令');
+        }
+        const appliedKeys = new Set(applied.map(a => a.key));
+        const restartNeeded = Object.keys(patch).filter(k => !appliedKeys.has(k))
+          .map(k => ({ key: k, label: SERVER_CFG_INDEX[k].label }));
+        // 基于保存后的配置再提示一次白名单/正版验证风险
+        const pNow = readProps();
+        const warnings = [];
+        if (propBool(pNow, 'white-list')) {
+          let wl = null; try { wl = json(path.join(SERVER_DIR, 'whitelist.json'), []); } catch (e2) {}
+          if (!Array.isArray(wl) || !wl.length) warnings.push('白名单已开启但名单为空：现在包括你在内谁都进不来，请到「封禁与名单」添加玩家名字。');
+        }
+        if (patch['online-mode'] === 'false') warnings.push('正版验证已关闭：离线客户端可以进服，请确认登录密码机制正常。');
+        if (patch['hardcore'] === 'true') warnings.push('极限模式已开启：世界创建后切换有风险，建议先备份存档。');
+        const running = !!javaProc();
+        let note;
+        if (applied.length) note = '已保存 ' + diff.length + ' 项；' + applied.map(a => a.label).join('、') + ' 已在运行中的服务器立即生效'
+          + (applyErrors.length ? '（部分立即生效失败：' + applyErrors.join('；') + '）' : '')
+          + (restartNeeded.length ? '；其余 ' + restartNeeded.length + ' 项需重启服务器后生效。' : '。');
+        else if (running) note = '已保存 ' + diff.length + ' 项到 server.properties；' + (restartNeeded.length ? '需要重启服务器后生效' : '已生效')
+          + (applyErrors.length ? '（' + applyErrors.join('；') + '）' : '') + '。';
+        else note = '已保存 ' + diff.length + ' 项到 server.properties；服务器当前没在运行，下次启动时生效。';
+        return send(200, { ok: true, changed: diff.length, diff, applied, restartNeeded,
+          restart: restartNeeded.length > 0, warnings, note });
+      }
+      return send(405, { error: '只支持 GET / POST' });
     }
 
     // ---------- 配置 ----------

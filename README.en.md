@@ -33,6 +33,7 @@ A local management panel for Minecraft Java servers: **zero npm dependencies**, 
 | Area | Capabilities |
 |---|---|
 | Live operations | Overview dashboard, CPU/memory/disk/uptime, process control & watchdog, startup command, live logs with auto-filtering, chat/command audit, usage dashboard |
+| Server configuration | Auto-detect server type/version, one-click RCON setup (built-in RCON for dedicated servers; automatic plugin install/config completion for proxies), visual editor for 35 common settings (difficulty, gamemode, whitelist, view distance, performance, resource packs), confirm-before-save, risk warnings and snapshot rollback |
 | Player management | Online players, inventories/ender chests with item icons and localized names, item give, teleport & bots wizard, login password management, identities, visit records, bans/temporary bans, allowlists |
 | Worlds & backups | First-person block rendering view, live world viewer, multi-world discovery, full backups, lock/notes/restore drill/filtering, retention policies, scheduled jobs, FastBack snapshots |
 | Mod management | Installed mods, install history & one-click rollback, health checks, jar fingerprints, Modrinth/CurseForge sources, client pack comparison |
@@ -42,6 +43,7 @@ A local management panel for Minecraft Java servers: **zero npm dependencies**, 
 Convenience details:
 
 - `Alt+R` or the header Refresh button reloads the current page; changing pages scrolls back to top.
+- New **Server Configuration** page: auto-detects the server and sets up / opens RCON with one click; edit difficulty, gamemode, player limit, view distance, whitelist, online mode, resource packs and more through a form instead of hand-editing `server.properties`; changes are listed for confirmation and snapshotted before writing.
 - `Ctrl+K` command palette supports multi-keyword AND search and remembers recent pages/actions.
 - Backup rows have a direct **Drill** button; live-log filtering applies automatically after typing.
 - Long descriptions and hints are tucked into tooltips / two-line hints; switch between compact and detailed modes.
@@ -59,7 +61,7 @@ Convenience details:
 | Bedrock | Nukkit / PowerNukkitX, PocketMine-MP (basic type detection only; Java-only features do not apply) |
 | Vanilla | Vanilla |
 
-The panel identifies server software from root marker files, `mods/` / `plugins/`, `config/` and jar names (even when the launch jar is renamed). RCON: **all dedicated servers, including Bukkit-family forks and hybrids, have built-in RCON**; Velocity/BungeeCord proxies have no `server.properties` and need a proxy RCON plugin (listed in the panel's settings page).
+The panel identifies server software from root marker files, `mods/` / `plugins/`, `config/` and jar names (even when the launch jar is renamed). RCON: **all dedicated servers, including Bukkit-family forks and hybrids, have built-in RCON**; Velocity/BungeeCord proxies have no `server.properties` and need a proxy RCON plugin. Use the **Server Configuration** page for one-click RCON setup: dedicated servers get `enable-rcon`, a free port and a random password; Velocity proxies automatically install or complete the YAML config for Velocircon / Velocity-rcon. Passwords are never echoed back.
 
 ### Minecraft version adaptation
 
@@ -80,7 +82,7 @@ The panel recognizes and adapts to **Minecraft 1.8–1.21.x and 26.x** servers:
 - **Both player-data layouts**: legacy / 1.16–1.21 `world/playerdata`, `world/advancements`, `world/stats` and 26.x `world/players/{data,advancements,stats}` share the same enumeration logic. World folders follow `level-name` and sibling multi-world directories are discovered automatically.
 - **Broader startup-jar detection**: startup scripts (`start.bat` / `start.sh` / `run.sh`) and custom `startCommand` take priority; otherwise the panel picks jars for modded, plugin, hybrid, proxy and Bedrock software. If nothing matches, it says so and lets you set the command and Java heap in Settings.
 - **Java runtime fallback**: Process Control shows the detected Minecraft version, active `javaBin()` version, required Java version for that Minecraft version, and other local Java installations.
-- **Proxy RCON guide**: Settings lists plugin options such as Velocircon, Velocity-rcon and Bungeecord RCON.
+- **Proxy RCON guide**: Settings and the Server Configuration page list plugin options such as Velocircon, Velocity-rcon and Bungeecord RCON, with one-click automatic setup for supported plugins (BungeeCord's SpigotMC resource must be downloaded manually).
 
 > Feature availability also depends on each mod/loader's own version support. If no startup script or jar can be identified, set a custom startup command in Settings.
 
@@ -261,7 +263,7 @@ To request access or integration, open a GitHub Issue:
 node selftest.js
 ```
 
-The self-test treats the panel as an external client and checks auth ordering, rate limits, CSRF, path traversal, secret masking, theme contrast, page/CSS rules, server type/version detection, Java version adaptation, backups and disk logic, etc. **Currently 705 checks** (a few environment-dependent items are honestly skipped). A fresh install should finish with 0 failures; after changing panel code, run `node selftest.js` and add an entry at the top of `CHANGELOG.md`.
+The self-test treats the panel as an external client and checks auth ordering, rate limits, CSRF, path traversal, secret masking, theme contrast, page/CSS rules, server type/version detection, Java version adaptation, backups and disk logic, etc. **Currently 711 checks** (a few environment-dependent items are honestly skipped). A fresh install should finish with 0 failures; after changing panel code, run `node selftest.js` and add an entry at the top of `CHANGELOG.md`.
 
 ## License
 
