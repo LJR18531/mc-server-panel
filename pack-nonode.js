@@ -22,7 +22,7 @@ const FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 const NODE_LICENSE = path.join(P, 'node-LICENSE.txt');
 const FILES = ['server-panel.js', 'ui.html', 'selftest.js', 'build-item-assets.js', 'zip-lite.js',
   'modmarket.js', 'pq-crypto.js', 'crash-analyzer.js',
-  'enchant-zh.json', 'client-required.json', 'metrics.ps1', 'CHANGELOG.md', 'README.md', 'LICENSE',
+  'enchant-zh.json', 'client-required.json', 'metrics.ps1', 'CHANGELOG.md', 'README.md', 'README.en.md', 'LICENSE',
   'start.sh', 'panel.config.example.json', 'kill-panel.ps1'];
 const DIRS = ['item-assets'];
 

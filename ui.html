@@ -6834,12 +6834,14 @@ async function loadJava(force){
   try{
     const d=await api('/api/java'+(force?'?fresh=1':''));
     const ver=d.java&&d.java.version!=null?('Java '+d.java.version+(d.java.available?'':'（检测到但跑不起来）')):(d.java&&d.java.available===false?'没检测到 java（java -version 报错）':'未知');
-    const req=d.required?('Java '+d.required):'未知（认不出服务端类型时给不出）';
+    const mc=d.mc?('Minecraft '+esc(d.mc)+(d.mcSource?'（'+esc(d.mcSource)+'）':'')):'未识别（可在配置里手动指定 serverVersion）';
+    const req=d.required?('Java '+d.required+(d.mcRequiredJava?'（按 MC '+esc(d.mc)+'）':'')):'未知（认不出服务端类型时给不出）';
     let badge,msg;
-    if(d.ok===true){badge='<span class="tag g">兼容</span>';msg='当前 javaBin() 的版本满足服务端需要。';}
-    else if(d.ok===false){badge='<span class="tag r">不兼容</span>';msg='当前 java 版本太低，服务端要 Java '+d.required+'；设 MC_PANEL_JAVA 指到对的 java，或在启动脚本/配置里写明 java 路径。';}
-    else{badge='<span class="tag">无法判定</span>';msg='检测不到 java 版本，或认不出服务端类型，没法下结论——但也不会因此拦你启动。';}
+    if(d.ok===true){badge='<span class="tag g">兼容</span>';msg='当前 javaBin() 的版本满足服务端需要'+(d.mc?'（Minecraft '+esc(d.mc)+'）':'')+'。';}
+    else if(d.ok===false){badge='<span class="tag r">不兼容</span>';msg='当前 java 版本太低，'+(d.mc?'Minecraft '+esc(d.mc)+' ':'该')+'服务端要 Java '+d.required+'；设 MC_PANEL_JAVA 指到对的 java，或在启动脚本/配置里写明 java 路径。';}
+    else{badge='<span class="tag">无法判定</span>';msg='检测不到 java 版本，或暂时认不出服务端版本/类型，没法下结论——但也不会因此拦你启动。';}
     const rows=[
+      ['识别版本',mc],
       ['检测到的 Java',ver],
       ['服务端需要',req],
       ['结论',badge]

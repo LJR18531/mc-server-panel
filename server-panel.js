@@ -2844,17 +2844,37 @@ function parseJavaVersion(s) {
   if (major === 1 && parts.length > 1) major = parts[1]; // "1.8.0_421" → 8
   return Number.isFinite(major) ? major : null;
 }
-// 不同服务端对 Java 大版本的要求（按 detectServerKind 的 kind）。口径以各家加载器官网为准，
-// 这里只是给引导用的"最低能跑"建议，不是精确约束——所以自检只验"表里能给值 / 关系对"。
-function recommendedJavaFor(kind) {
-  return ({
+// 当前 Minecraft 版本最低需要的 Java 大版本（按 Mojang 运行时节点）：
+// 26.x → 25；1.20.5–1.21.x → 21；1.18–1.20.4 → 17；1.17.x → 16；≤1.16.5 → 8。
+// 认不出版本返回 null，由调用方决定是否退回按服务端类型估算。
+function javaForMcVersion(mc) {
+  const m = String(mc || '').match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return null;
+  const a = Number(m[1]), b = Number(m[2] || 0), c = Number(m[3] || 0);
+  if (a >= 26) return 25;
+  if (a === 1) {
+    if (b > 20 || (b === 20 && c >= 5)) return 21;
+    if (b >= 18) return 17;
+    if (b === 17) return 16;
+    if (b > 0) return 8;
+  }
+  return null;
+}
+// 不同服务端对 Java 大版本的要求：已知 Minecraft 版本时优先按版本算（兼容 1.12/1.16/1.20 等同类型旧服），
+// 没给版本时退回按服务端类型给默认值；代理端/基岩端的 Java 由自身运行时而定，不套 MC 版本表。
+function recommendedJavaFor(kind, mc) {
+  const byKind = ({
     neoforge: 21, forge: 21, fabric: 21, quilt: 21,
     paper: 21, purpur: 21, leaves: 21, leaf: 21, gale: 21, plazma: 21,
     canvas: 21, mohist: 21, arclight: 21, magmabukkit: 17, folia: 21, pufferfish: 21,
     catserver: 8, banner: 21, crucible: 8, nukkit: 17, pocketmine: null,
     spigot: 17, craftbukkit: 17, bukkit: 17,
-    velocity: 21, waterfall: 17, bungeecord: 17
+    velocity: 21, waterfall: 17, bungeecord: 17, bungee: 17
   })[kind] || null;
+  if (!kind || kind === 'unknown') return null;
+  if (['velocity', 'bungee', 'bungeecord', 'waterfall', 'pocketmine', 'nukkit'].includes(kind)) return byKind;
+  const byMc = javaForMcVersion(mc);
+  return byMc != null ? byMc : byKind;
 }
 function detectJava(execFile, bin) {
   const ex = execFile || cp.execFile;
@@ -2900,15 +2920,19 @@ async function javaStatus(bin, force) {
 // 启动前顺手验 java 版本够不够（3.16「Java 运行时不兼容兜底」的落地点）：不够就返回一条清楚告警，
 // 让服主在崩溃前看见根因，而不是事后对着 UnsupportedClassVersionError 发懵。软告警——绝不拦启动（怕误判反而误伤正常装法）。
 // detect 可注入（自检喂假 java），默认用真实 detectJava(javaBin())。
-async function preflightJavaWarn(detect) {
-  const req = recommendedJavaFor(KIND.kind);
+async function preflightJavaWarn(detect, mcOverride) {
+  let mc = mcOverride;
+  if (mc === undefined) {
+    try { mc = (typeof serverRuntime === 'function') ? serverRuntime().mc : ''; } catch (e) { mc = ''; }
+  }
+  const req = recommendedJavaFor(KIND.kind, mc);
   if (!req) return null; // 认不出服务端类型就不啰嗦
   const probe = detect || ((ex, bin) => detectJava(ex, bin));
   const j = await probe(null, javaBin());
   if (!j.available || j.version == null) return null; // 检测不到也不拦
   if (j.version >= req) return null;
   return '【Java 版本太低】当前 javaBin() 是 Java ' + j.version + '，但 ' + (KIND.label || KIND.kind) +
-    ' 服务端需要 Java ' + req + '；强开会报 java.lang.UnsupportedClassVersionError。' +
+    (mc ? '（Minecraft ' + mc + '）' : '') + ' 服务端需要 Java ' + req + '；强开会报 java.lang.UnsupportedClassVersionError。' +
     '请设 MC_PANEL_JAVA 指到对的 java，或在 startCommand 里写绝对路径。';
 }
 // 各家加载器的启动 jar 名字都不一样，按"最像启动器"的顺序挑；全都没认出来就如实说没认出来，
@@ -2916,8 +2940,12 @@ async function preflightJavaWarn(detect) {
 function serverJarCandidate() {
   let list = [];
   try { list = fs.readdirSync(SERVER_DIR).filter(f => /\.jar$/i.test(f)); } catch (e) { return ''; }
-  const order = [/^(server|world)\.jar$/i, /fabric-server-launch/i, /neoforge.*universal/i,
-    /forge.*universal/i, /neoforge.*server/i, /forge.*server/i, /paper.*\.jar$/i, /spigot.*\.jar$/i, /bukkit.*\.jar$/i];
+  const order = [/^(server|world)\.jar$/i, /fabric-server-launch/i, /quilt-server-launch/i,
+    /neoforge.*universal/i, /forge.*universal/i, /neoforge.*server/i, /forge.*server/i,
+    /^(?:paper|purpur|pufferfish|folia|leaf|leaves|gale|spigot|craftbukkit|bukkit)[-_\w.]*\.jar$/i,
+    /^(?:mohist|arclight|magma|plazma|catserver|banner|crucible|canvas)[-_\w.]*\.jar$/i,
+    /^(?:velocity|bungeecord|waterfall)[-_\w.]*\.jar$/i,
+    /^(?:nukkit|powernukkitx)[-_\w.]*\.jar$/i];
   for (const re of order) { const hit = list.find(f => re.test(f)); if (hit) return hit; }
   return '';
 }
@@ -5236,21 +5264,28 @@ function runtimeInfoFor(dir, override, light) {
   const lib = path.join(dir, 'libraries');
   const listDir = p => { try { return fs.readdirSync(p).filter(f => { try { return fs.statSync(path.join(p, f)).isDirectory(); } catch (e) { return false; } }); } catch (e) { return []; } };
   if (dir && !light) {
-    try {
-      const p = path.join(dir, 'logs', 'latest.log');
-      const st = fs.statSync(p);
-      const take = Math.min(st.size, 512 * 1024);
-      const fd = fs.openSync(p, 'r');
-      const b = Buffer.alloc(take);
-      const n = fs.readSync(fd, b, 0, take, Math.max(0, st.size - take));
-      fs.closeSync(fd);
-      const txt = b.subarray(0, Math.max(0, n)).toString('utf8');
-      let m = txt.match(/NeoForge mod loading, version ([\w.\-+]+), for MC ([\w.\-+]+)/i);
-      if (m) { loader = m[1]; mc = m[2]; mcSource = 'logs'; loaderSource = 'logs'; }
-      if (!mc) { m = txt.match(/Starting minecraft server version ([\w.\-+]+)/i); if (m) { mc = m[1]; mcSource = 'logs'; } }
-      if (!loader) { m = txt.match(/(?:Fabric Loader|fabric-loader)[^\r\n]*?version ([\w.\-+]+)/i); if (m) { loader = m[1]; loaderSource = 'logs'; } }
-      if (!loader) { m = txt.match(/This server is running (Paper|Purpur|Spigot|Folia|Leaf|Gale|Pufferfish)[^\r\n]*?version[\s:]+([\w.\-+]+)/i); if (m) { loader = m[2]; loaderSource = 'logs'; } }
-    } catch (e) {}
+    // 先读 latest.log；没有/读不到或没解析出东西时再看 debug.log（旧版或日志被轮转后常见）
+    for (const logName of ['latest.log', 'debug.log']) {
+      if (mc && loader) break;
+      try {
+        const p = path.join(dir, 'logs', logName);
+        const st = fs.statSync(p);
+        if (!st.isFile() || st.size <= 0) continue;
+        const take = Math.min(st.size, 512 * 1024);
+        const fd = fs.openSync(p, 'r');
+        const b = Buffer.alloc(take);
+        const n = fs.readSync(fd, b, 0, take, Math.max(0, st.size - take));
+        fs.closeSync(fd);
+        const txt = b.subarray(0, Math.max(0, n)).toString('utf8');
+        let m = txt.match(/NeoForge mod loading, version ([\w.\-+]+), for MC ([\w.\-+]+)/i);
+        if (!m) m = txt.match(/Forge mod loading, version ([\w.\-+]+), for MC ([\w.\-+]+)/i);
+        if (m) { loader = m[1]; mc = m[2]; mcSource = 'logs/' + logName; loaderSource = 'logs/' + logName; }
+        if (!mc) { m = txt.match(/Starting minecraft server version ([\w.\-+]+)/i); if (m) { mc = m[1]; mcSource = 'logs/' + logName; } }
+        if (!mc) { m = txt.match(/\(MC:\s*([\w.\-+]+)\)/i); if (m) { mc = m[1]; mcSource = 'logs/' + logName; } } // 旧版 Bukkit/Spigot 行尾 (MC: 1.8.8)
+        if (!loader) { m = txt.match(/(?:Fabric Loader|fabric-loader)[^\r\n]*?version ([\w.\-+]+)/i); if (m) { loader = m[1]; loaderSource = 'logs/' + logName; } }
+        if (!loader) { m = txt.match(/This server is running (Paper|Purpur|Spigot|Folia|Leaf|Gale|Pufferfish|Bukkit|CraftBukkit|Mohist|Arclight|Magma)[^\r\n]*?version[\s:]+([\w.\-+]+)/i); if (m) { loader = m[2]; loaderSource = 'logs/' + logName; } }
+      } catch (e) {}
+    }
   }
   if (!mc) {
     const v = listDir(path.join(lib, 'net', 'minecraft', 'server')).sort(verCompare).pop();
@@ -10115,12 +10150,14 @@ WantedBy=multi-user.target
       const bin = javaBin();
       const r = await javaStatus(bin, u.searchParams.get('fresh') === '1');
       const j = r.java;
-      const required = recommendedJavaFor(KIND.kind);
+      const rt = serverRuntime();
+      const required = recommendedJavaFor(KIND.kind, rt.mc);
       // version 读不出来时必须是 null（页面显示"无法判定"），不能算成 false ——
       // `null >= 21` 在 JS 里是 false，那会把"没解析出版本"演成「Java 版本太低」，
       // 而服主看到的是一个大字报：明明 Java 25 够用。
       const ok = (j.available && required && j.version != null) ? (j.version >= required) : null;
       return send(200, { java: j, required, ok, kind: KIND.kind, label: KIND.label,
+        mc: rt.mc || '', mcSource: rt.mcSource || '', mcRequiredJava: javaForMcVersion(rt.mc),
         suggestions: r.suggestions, cached: !!r.cached, ageMs: r.ageMs });
     }
     if (u.pathname === '/api/metrics') return send(200, Object.assign({}, M, { hist: HIST }));

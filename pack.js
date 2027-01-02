@@ -59,7 +59,7 @@ ensure('start.bat', BAT); ensure('start.sh', SH, 0o755);
 
 const FILES = ['server-panel.js', 'ui.html', 'selftest.js', 'build-item-assets.js', 'zip-lite.js', 'modmarket.js', 'pq-crypto.js', 'crash-analyzer.js', 'enchant-zh.json', 'client-required.json',
   'metrics.ps1', 'pack-nonode.js', 'sea-main.js', 'node-LICENSE.txt',
-  'CHANGELOG.md', 'README.md', 'LICENSE', 'start.bat', 'start.sh', 'panel.config.example.json', 'kill-panel.ps1'];
+  'CHANGELOG.md', 'README.md', 'README.en.md', 'LICENSE', 'start.bat', 'start.sh', 'panel.config.example.json', 'kill-panel.ps1'];
 const missing = FILES.filter(f => !fs.existsSync(path.join(P, f)));
 if (missing.length) { console.log('★缺文件，不打包：' + missing.join(' ')); process.exit(1); }
 fs.mkdirSync(DIST, { recursive: true });

@@ -3168,7 +3168,7 @@ process.on('unhandledRejection', crash);
   // 以前的"无硬编码路径"闸门只扫 server-panel.js，于是 build-item-assets.js 里写死过开发机的
   // .minecraft 目录（还是用字符串拼接写的，专门绕过了当时那条正则）—— 换台机器「重建物品库」必失败。
   const SHIPPED = ['server-panel.js', 'ui.html', 'selftest.js', 'build-item-assets.js', 'metrics.ps1',
-    'CHANGELOG.md', 'README.md', 'start.bat', 'start.sh', 'panel.config.example.json', 'LICENSE'];
+    'CHANGELOG.md', 'README.md', 'README.en.md', 'start.bat', 'start.sh', 'panel.config.example.json', 'LICENSE'];
   const SHIP = SHIPPED.map(f => { try { return { f, t: fs.readFileSync(path.join(__dirname, f), 'utf8') }; } catch (e) { return { f, t: '' }; } });
   // 只抓**引号里的盘符路径字面量**：上一版正则 `t:/.test(ms` 这种代码片段也被当成路径报了出来
   // —— 一条会误报的闸门等于没有闸门，而且会把真命中埋在一堆噪音里。
@@ -5392,7 +5392,9 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
       throw new Error(name + ' 没闭合'); };
     const cxJ = vmJ.createContext({ fs, path, process, JSON, SERVER_DIR: '.', ROOT: '.' });
     vmJ.runInContext(grabJ('parseJavaVersion'), cxJ);
+    vmJ.runInContext(grabJ('javaForMcVersion'), cxJ);
     vmJ.runInContext(grabJ('recommendedJavaFor'), cxJ);
+    vmJ.runInContext(grabJ('serverJarCandidate'), cxJ);
     vmJ.runInContext(grabJ('firstExisting'), cxJ);
     vmJ.runInContext(grabJ('javaBin'), cxJ);
     vmJ.runInContext(grabJ('detectJava'), cxJ);
@@ -5434,14 +5436,43 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
     ok('Java·启动前软校验：版本太低给含 UnsupportedClassVersionError 的告警、够用/检测不到都静默（软告警不拦启动）',
       typeof wLow === 'string' && wLow.includes('UnsupportedClassVersionError') && wHi === null && wNone === null,
       'low=' + JSON.stringify(wLow && wLow.slice(0, 36)) + ' hi=' + wHi + ' none=' + wNone);
-    // 实时 /api/java：结构对，且 required 与当前 kind 对应
+    // 3.46：不同 Minecraft 版本要求不同 Java —— 26.x 要 25，1.20.5+ 要 21，1.18~1.20.4 要 17，1.17 要 16，≤1.16.5 要 8。
+    const jfmv = vmJ.runInContext('javaForMcVersion', cxJ);
+    const mcJavaCases = [['26.3', 25], ['26.1.0', 25], ['1.21.11', 21], ['1.20.5', 21], ['1.20.4', 17],
+      ['1.18', 17], ['1.17.1', 16], ['1.16.5', 8], ['1.12.2', 8], ['1.7.10', 8], ['', null], ['unknown', null]];
+    const badMcJava = mcJavaCases.filter(c => jfmv(c[0]) !== c[1]).map(c => c[0] + '→' + jfmv(c[0]) + '(应' + c[1] + ')');
+    const wOld = await pfj(fakeLow, '1.12.2'), wNew = await pfj(fakeLow, '26.3');
+    const crossOk = rj('neoforge', '26.3') === 25 && rj('neoforge', '1.20.1') === 17 && rj('paper', '1.12.2') === 8 &&
+      rj('vanilla', '1.20.1') === 17 && rj('velocity', '1.12.2') === 21 && rj('bungee', '1.12.2') === 17;
+    ok('Java·不同 Minecraft 版本的 Java 最低要求自动适配（26.x=25 / 1.20.5+=21 / 1.18-1.20.4=17 / 1.17=16 / ≤1.16.5=8）',
+      badMcJava.length === 0 && crossOk && wOld === null && typeof wNew === 'string' && wNew.includes('Java 25') &&
+        rj('neoforge') === 21 && rj('vanilla') === null,
+      badMcJava.length ? badMcJava.join('；') : '版本映射 ' + mcJavaCases.length + ' 例 + 旧服/26.3 交叉检查 + 软校验（旧服静默、26.3 要 Java 25）都对');
+    // 3.46：多版本日志解析与启动 jar 候选（不绑死 26.3 / Paper 少数几种）
+    const sjT = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpanel-sj-'));
+    let sjPicked = '';
+    try {
+      fs.writeFileSync(path.join(sjT, 'folia-1.21.4.jar'), '');
+      fs.writeFileSync(path.join(sjT, 'velocity-3.4.0-SNAPSHOT.jar'), '');
+      sjPicked = vmJ.runInContext('serverJarCandidate()', Object.assign(cxJ, { SERVER_DIR: sjT }));
+    } catch (e) {}
+    try { fs.rmSync(sjT, { recursive: true, force: true }); } catch (e) {}
+    const mvOk = /Forge mod loading, version/.test(src) && /\\\(MC:/.test(src) && /'debug\.log'/.test(src) &&
+      /for \(const logName of \['latest\.log', 'debug\.log'\]\)/.test(src) &&
+      /javaForMcVersion/.test(src) && /recommendedJavaFor\(KIND\.kind, rt\.mc\)/.test(src) &&
+      /mcRequiredJava/.test(src) && /识别版本/.test(page.text) &&
+      /quilt-server-launch/.test(src) && /velocity\|bungeecord\|waterfall/.test(src) &&
+      sjPicked === 'folia-1.21.4.jar';
+    ok('多版本服务端适配：Forge/旧版 Bukkit 日志与 debug.log 兜底、版本感知 /api/java、启动 jar 覆盖更多服务端类型',
+      mvOk, 'Forge 日志 + (MC: x) + debug.log 兜底 · /api/java 带 mc/mcSource/按版本 required · 候选 jar 命中 ' + (sjPicked || '无'));
+    // 实时 /api/java：结构对，且 required 与当前 kind + mc 对应
     const jv = jsonOf(await req({ path: '/api/java', headers: A }));
     const okJava = jv && jv.java && typeof jv.java.available === 'boolean'
       && (typeof jv.required === 'number' || jv.required === null)
       && (jv.ok === true || jv.ok === false || jv.ok === null)
-      && Array.isArray(jv.suggestions);
-    ok('Java·/api/java 返回结构正确（java/required/ok/suggestions），且 required 与当前 kind 对应',
-      !!okJava && jv.required === rj(jv.kind), jv ? ('kind=' + jv.kind + ' required=' + jv.required + ' ok=' + jv.ok + ' via=' + (jv.java && jv.java.via)) : '无返回');
+      && typeof jv.mc === 'string' && Array.isArray(jv.suggestions);
+    ok('Java·/api/java 返回结构正确（java/required/ok/suggestions/mc），且 required 与当前 kind + mc 对应',
+      !!okJava && jv.required === rj(jv.kind, jv.mc || ''), jv ? ('kind=' + jv.kind + ' mc=' + jv.mc + ' required=' + jv.required + ' ok=' + jv.ok + ' via=' + (jv.java && jv.java.via)) : '无返回');
   } catch (e) { ok('Java·纯函数/探测/端点', false, '★跑不起来：' + e.message); }
 
   // 「所有功能都要适配」的诚实边界：登录密码页和假人页天生依赖具体模组/数据包，面板不会替别人猜别的模组接口。
@@ -5452,7 +5483,7 @@ ok('物品库从 assetJar 反推 .minecraft 资产索引，并同时读 zh_cn / 
   const PACKSRC = (() => { try { return fs.readFileSync(path.join(__dirname, 'pack.js'), 'utf8'); } catch (e) { return ''; } })();
   const MUST = ['server-panel.js', 'ui.html', 'selftest.js', 'build-item-assets.js', 'zip-lite.js',
     'modmarket.js', 'pq-crypto.js', 'crash-analyzer.js',
-    'enchant-zh.json', 'client-required.json', 'metrics.ps1', 'CHANGELOG.md', 'README.md', 'LICENSE',
+    'enchant-zh.json', 'client-required.json', 'metrics.ps1', 'CHANGELOG.md', 'README.md', 'README.en.md', 'LICENSE',
     'start.bat', 'start.sh', 'panel.config.example.json'];
   // 真正跑起来离不开的那几个（少了谁就是某页永远空白 / 某个平台直接死）
   const RUN_MUST = ['server-panel.js', 'ui.html', 'selftest.js', 'build-item-assets.js', 'zip-lite.js',
